@@ -58,7 +58,13 @@ AIR (work/gen-E):
 | `stdlib_font_shape` | 386/386 glyph id, cluster, advance and offset exact against HarfBuzz 12.3.2 (Latin, Cyrillic, Greek, Arabic, Hebrew, nine Indic scripts, emoji); without GPOS pair kerning 85 fail |
 | `stdlib_font_layout` | 35 checks: positions equal HarfBuzz advances, visual order equals FriBidi, wrapping, alignment, leading, tracking, carets, outline/shadow/gradient/panel pixels against renders without them |
 
-Genesis (work/E): see the R24 rows of the evidence section below.
+Genesis (work/E, Linux, gen-A toolchain + gen-E overlay, shared media worker):
+
+| Check | Result |
+|---|---|
+| `tests/title_layout.ai` (stage 1) | 20 cases, 22 checks pass: visual order of Hebrew, mixed, numbers, brackets (mirrored glyph), lam-alef, points, Devanagari i-matra; kerning, tracking, line spacing, right/start alignment for RTL and LTR, forced direction, wrap, outline colour, shadow softness, gradient, refusal of an uncovered character — each against a render without the control |
+| `tests/title_complex_scripts.py` (preview + lossless export, preview equals fitted master within 2 codes in every case) | 27/27: ink width vs Pillow+libraqm (HarfBuzz/FriBidi) — Arabic 426 px vs 437.9 (unshaped 617), Devanagari 354 vs 352.0 (unshaped 461), mixed Latin/Arabic 628 vs 633.8 (unshaped 691), Hebrew with points 448 vs 458.9; kerning 421 vs 459 px off; tracking +75 px (expected 75.7); line spacing +79 px (expected 78.7); start/end alignment of Hebrew at X ±7 px; forced right-to-left; wrap to rows within 0.3 of the width; red outline 8,616 px vs 0; soft shadow 23,101 partial pixels vs 1,149; shadow opacity 0.5 darkest 40 = half of the background; gradient red→blue; keyed tracking 260→327 px; ten coded refusals with no output file |
+| Inspector, headless, controls, keyframe controls | 266 inspector checks (multi-row title placement now through the new path), 158 headless facts, 789 control clicks across 4 tabs with no overlaps, 469 keyframe checks: pass |
 
 ## Not included
 
