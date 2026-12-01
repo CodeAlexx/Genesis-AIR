@@ -739,10 +739,10 @@ index 4b33e4a..d1e2452 100644
 +    return copied;
 +}
 diff --git a/gcompose/csrc/fpx_decode.c b/gcompose/csrc/fpx_decode.c
-index 8674e4c..1759d63 100644
+index 8674e4c..0ce91e4 100644
 --- a/gcompose/csrc/fpx_decode.c
 +++ b/gcompose/csrc/fpx_decode.c
-@@ -11,8 +11,35 @@
+@@ -11,8 +11,39 @@
  #include <libavcodec/avcodec.h>
  #include <libswscale/swscale.h>
  #include <libavutil/imgutils.h>
@@ -760,6 +760,9 @@ index 8674e4c..1759d63 100644
  #include <string.h>
  #include <stdlib.h>
 +#include <limits.h>
++#ifndef _WIN32
++#include <pthread.h>
++#endif
 +#ifdef _WIN32
 +#define COBJMACROS
 +#include <libavutil/hwcontext_d3d11va.h>
@@ -772,13 +775,14 @@ index 8674e4c..1759d63 100644
 +
 +static int working_hdr = 0;
 +static int preview_enabled = 1;
-+void fpx_set_hdr(int hdr) { working_hdr = hdr != 0; }
++// 0 SDR (BT.709), 1 HDR PQ (BT.2020, ST 2084), 2 HDR HLG (BT.2020, ARIB STD-B67, 1000 cd/m2).
++void fpx_set_hdr(int hdr) { working_hdr = hdr < 0 ? 0 : (hdr > 2 ? 2 : hdr); }
 +void fpx_set_preview(int enabled) { preview_enabled = enabled != 0; }
 +int fpx_working_hdr(void) { return working_hdr; }
  
  typedef struct {
      AVFormatContext* fmt;
-@@ -21,8 +48,29 @@ typedef struct {
+@@ -21,8 +52,29 @@ typedef struct {
      struct SwsContext* sws2;     // scaled-output context (lazy, for fpx_decode_frame_scaled)
      int sw, sh;                  // current scaled target size
      struct SwsContext* sws_lb;   // letterbox context (aspect-preserving, lazy)
@@ -808,8 +812,23 @@ index 8674e4c..1759d63 100644
      int width, height;
      AVRational time_base;
      AVRational frame_rate;
-@@ -38,6 +86,174 @@ typedef struct {
+@@ -36,8 +88,284 @@ typedef struct {
+     // forward from a stale position.
+     int64_t cur_pts;
      int have_pos;
++    int threaded;           /* opened with export decode threads (fpx_set_decode_threads) */
++    /* Variable-rate streams (r_frame_rate and avg_frame_rate differ by more than 0.1%): frame N
++     * is the picture on screen at N / avg_frame_rate. `vfr_held` is the picture returned last,
++     * `vfr_next` the first decoded picture after it (read to know where the held one ends). */
++    int vfr;
++    AVFrame* vfr_held;
++    AVFrame* vfr_next;
++    int vfr_held_ok, vfr_next_ok;
++    /* Linux Vulkan decode: the transferred NV12/P010 picture is split back into the software
++     * decoder's planar layout (`split_format`, yuv420p or yuv420p10le) before conversion. */
++    int split_hw;
++    enum AVPixelFormat split_format;
++    int split_warned;
  } FpxCtx;
  
 +#ifdef _WIN32
@@ -910,6 +929,79 @@ index 8674e4c..1759d63 100644
 +}
 +#endif
 +
++#ifndef _WIN32
++// One Vulkan device for every decoder of the process: a device per clip costs a driver
++// instance, device memory and its creation time on every open.
++static pthread_mutex_t fpx_vulkan_lock = PTHREAD_MUTEX_INITIALIZER;
++static AVBufferRef* fpx_vulkan_shared = NULL;
++static int fpx_vulkan_failed = 0;
++static AVBufferRef* fpx_vulkan_device(void) {
++    AVBufferRef* device = NULL;
++    pthread_mutex_lock(&fpx_vulkan_lock);
++    if (!fpx_vulkan_shared && !fpx_vulkan_failed &&
++        av_hwdevice_ctx_create(&fpx_vulkan_shared, AV_HWDEVICE_TYPE_VULKAN, NULL, NULL, 0) < 0) {
++        fpx_vulkan_shared = NULL;
++        fpx_vulkan_failed = 1;
++        fprintf(stderr, "[gcompose] No Vulkan video device; software decode\n");
++    }
++    if (fpx_vulkan_shared) device = av_buffer_ref(fpx_vulkan_shared);
++    pthread_mutex_unlock(&fpx_vulkan_lock);
++    return device;
++}
++
++// Vulkan transfers 4:2:0 pictures as NV12 or P010 (interleaved chroma; 10-bit samples in the
++// high bits). Rebuild the software decoder's planar layout so every conversion after this is
++// the software path on the same samples: only their places change, no value does.
++static int fpx_split_planar(FpxCtx* c) {
++    AVFrame* in = c->frame;
++    const int ten = c->split_format == AV_PIX_FMT_YUV420P10LE;
++    if (in->format != (ten ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12)) {
++        if (!c->split_warned) {
++            c->split_warned = 1;
++            fprintf(stderr, "[GA_VIDEO_TRANSFER] Vulkan picture format %s kept as transferred\n",
++                av_get_pix_fmt_name((enum AVPixelFormat)in->format));
++        }
++        return 0;
++    }
++    AVFrame* out = av_frame_alloc();
++    if (!out) return AVERROR(ENOMEM);
++    out->format = c->split_format;
++    out->width = in->width;
++    out->height = in->height;
++    int result = av_frame_get_buffer(out, 0);
++    if (result >= 0) result = av_frame_copy_props(out, in);
++    if (result < 0) { av_frame_free(&out); return result; }
++    const int cw = (in->width + 1) >> 1, ch = (in->height + 1) >> 1;
++    for (int y = 0; y < in->height; ++y) {
++        const uint8_t* s = in->data[0] + (ptrdiff_t)y * in->linesize[0];
++        uint8_t* d = out->data[0] + (ptrdiff_t)y * out->linesize[0];
++        if (!ten) memcpy(d, s, (size_t)in->width);
++        else {
++            const uint16_t* s16 = (const uint16_t*)s;
++            uint16_t* d16 = (uint16_t*)d;
++            for (int x = 0; x < in->width; ++x) d16[x] = (uint16_t)(s16[x] >> 6);
++        }
++    }
++    for (int y = 0; y < ch; ++y) {
++        const uint8_t* s = in->data[1] + (ptrdiff_t)y * in->linesize[1];
++        uint8_t* u = out->data[1] + (ptrdiff_t)y * out->linesize[1];
++        uint8_t* v = out->data[2] + (ptrdiff_t)y * out->linesize[2];
++        if (!ten) {
++            for (int x = 0; x < cw; ++x) { u[x] = s[2 * x]; v[x] = s[2 * x + 1]; }
++        } else {
++            const uint16_t* s16 = (const uint16_t*)s;
++            uint16_t* u16 = (uint16_t*)u;
++            uint16_t* v16 = (uint16_t*)v;
++            for (int x = 0; x < cw; ++x) { u16[x] = (uint16_t)(s16[2 * x] >> 6); v16[x] = (uint16_t)(s16[2 * x + 1] >> 6); }
++        }
++    }
++    av_frame_unref(c->frame);
++    av_frame_move_ref(c->frame, out);
++    av_frame_free(&out);
++    return 0;
++}
++#endif
++
 +static enum AVPixelFormat fpx_hw_format(AVCodecContext* dec, const enum AVPixelFormat* formats) {
 +    FpxCtx* c = (FpxCtx*)dec->opaque;
 +    for (const enum AVPixelFormat* p = formats; *p != AV_PIX_FMT_NONE; ++p)
@@ -958,6 +1050,9 @@ index 8674e4c..1759d63 100644
 +        if (result < 0) return result;
 +        av_frame_unref(c->frame);
 +        av_frame_move_ref(c->frame, c->hw_transfer);
++#ifndef _WIN32
++        if (c->split_hw && (result = fpx_split_planar(c)) < 0) return result;
++#endif
 +    }
 +    if (getenv("GENESIS_MEDIA_PROFILE")) fprintf(stderr, "[gcompose] decode transfer_us=%lld\n",
 +        (long long)(av_gettime_relative()-started));
@@ -980,10 +1075,29 @@ index 8674e4c..1759d63 100644
 +    return result < 0 ? result : fpx_cpu_frame(c);
 +}
 +
++/* Decoder threads for decoders opened from now on (export sessions only; 0 = FFmpeg's default
++ * single thread). H.264/HEVC/AV1 software decoding is bit-exact with any thread count, so the
++ * pictures are identical; only latency and throughput change. */
++static int fpx_decode_threads = 0;
++void fpx_set_decode_threads(int threads) { fpx_decode_threads = threads > 1 ? threads : 0; }
++int fpx_decoder_threaded(void* h) { return h ? ((FpxCtx*)h)->threaded : 0; }
++
++/* The decoded picture for frame `frame_index` is the first one whose timestamp is at or after
++ * the frame's nominal time minus a quarter frame. Exact constant-rate streams put frame N exactly
++ * on its nominal time, so they select the same picture as an exact ">= nominal" rule; streams
++ * whose timestamps were rounded (a millisecond container stores 1001/60000 s frames as 16/17 ms,
++ * so frame N can sit up to 0.5 ms before its nominal time) no longer skip to frame N+1, and the
++ * last frame is found. Systematic offsets below three quarters of a frame select as before. */
++static int64_t fpx_frame_floor(FpxCtx* c, int frame_index) {
++    /* ceil((N - 1/4) / fps) in time_base units, exact for coarse time bases too */
++    const AVRational quarter = { c->frame_rate.den, c->frame_rate.num * 4 };
++    return av_rescale_q_rnd(4 * (int64_t)frame_index - 1, quarter, c->time_base, AV_ROUND_UP);
++}
++
  void* fpx_open(const char* path) {
      FpxCtx* c = (FpxCtx*)calloc(1, sizeof(FpxCtx));
      if (!c) return NULL;
-@@ -49,16 +265,57 @@ void* fpx_open(const char* path) {
+@@ -49,21 +377,142 @@ void* fpx_open(const char* path) {
      c->vindex = idx;
      AVStream* st = c->fmt->streams[idx];
      c->dec = avcodec_alloc_context3(codec);
@@ -1028,6 +1142,68 @@ index 8674e4c..1759d63 100644
 +            break;
 +        }
 +    }
++#else
++    {
++        // Linux preview decode on the GPU through Vulkan video, the backend the shared media
++        // runtime admits (Windows: D3D11 by default, Vulkan optional). Pictures must equal
++        // software decode byte for byte, so only 8- and 10-bit 4:2:0 streams decoded by the
++        // same decoder qualify; their NV12/P010 transfer is split back into the software
++        // layout (fpx_split_planar). Export decoders (decode threads) stay on software.
++        const char* requested_backend = getenv("GENESIS_VIDEO_BACKEND");
++        if (requested_backend && strcmp(requested_backend, "auto") && strcmp(requested_backend, "vulkan") &&
++            strcmp(requested_backend, "software")) {
++            fprintf(stderr, "[GA_VIDEO_BACKEND] Unknown backend; use auto, vulkan or software\n");
++            avcodec_free_context(&c->dec); avformat_close_input(&c->fmt); free(c); return NULL;
++        }
++        const enum AVPixelFormat planar = (enum AVPixelFormat)st->codecpar->format;
++        if (fpx_decode_threads <= 1 && !getenv("GENESIS_SOFTWARE_DECODE") &&
++            (!requested_backend || strcmp(requested_backend, "software")) &&
++            (planar == AV_PIX_FMT_YUV420P || planar == AV_PIX_FMT_YUV420P10LE)) {
++            for (int i = 0; ; ++i) {
++                const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
++                if (!config) break;
++                if (config->device_type != AV_HWDEVICE_TYPE_VULKAN ||
++                    !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) continue;
++                AVBufferRef* device = fpx_vulkan_device();
++                if (!device) break;
++                c->hw_format = AV_PIX_FMT_VULKAN;
++                c->dec->opaque = c;
++                c->dec->hw_device_ctx = device;
++                c->dec->get_format = fpx_hw_format;
++                if (avcodec_open2(c->dec, codec, NULL) >= 0) {
++                    c->split_hw = 1;
++                    c->split_format = planar;
++                    fprintf(stderr, "[gcompose] Native Vulkan decode: %s\n", codec->name);
++                    goto decoder_open;
++                }
++                avcodec_free_context(&c->dec);
++                c->dec = avcodec_alloc_context3(codec);
++                if (!c->dec) { avformat_close_input(&c->fmt); free(c); return NULL; }
++                avcodec_parameters_to_context(c->dec, st->codecpar);
++                break;
++            }
++        }
++    }
++#endif
++    if (fpx_decode_threads > 1) {
++        c->dec->thread_count = fpx_decode_threads;
++        c->dec->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
++        c->threaded = 1;
++    }
++#ifndef _WIN32
++    else {
++        // Software preview: slice threads only. Frame threads would hold every picture back by
++        // one frame per thread (seeks, the first picture after Play); slice threads add no
++        // latency and decode several slices of one picture at once. GENESIS_PREVIEW_THREADS=1
++        // turns them off.
++        const char* wanted = getenv("GENESIS_PREVIEW_THREADS");
++        int threads = wanted ? atoi(wanted) : av_cpu_count();
++        if (threads > 8) threads = 8;
++        if (threads > 1) {
++            c->dec->thread_count = threads;
++            c->dec->thread_type = FF_THREAD_SLICE;
++        }
++    }
 +#endif
      if (avcodec_open2(c->dec, codec, NULL) < 0) { avcodec_free_context(&c->dec); avformat_close_input(&c->fmt); free(c); return NULL; }
 +decoder_open:
@@ -1036,6 +1212,22 @@ index 8674e4c..1759d63 100644
      c->height = c->dec->height;
      c->time_base = st->time_base;
      c->frame_rate = av_guess_frame_rate(c->fmt, st, NULL);
++    {
++        // Same rule as the application's probe: r_frame_rate is the picture rate of a
++        // constant-rate stream (avg_frame_rate drifts when the container rounded timestamps);
++        // when they differ by more than 0.1% the stream is variable-rate and frames are counted
++        // at the average rate, so frame N means the picture shown at N / avg.
++        AVRational r = st->r_frame_rate, a = st->avg_frame_rate;
++        if (r.num > 0 && r.den > 0 && a.num > 0 && a.den > 0) {
++            double ratio = av_q2d(r) / av_q2d(a);
++            if (ratio < 0.999 || ratio > 1.001) {
++                c->vfr = 1;
++                c->frame_rate = a;
++                c->vfr_held = av_frame_alloc();
++                c->vfr_next = av_frame_alloc();
++            }
++        }
++    }
      // SWS_BICUBIC like FramePFX; at native size this is pure pixel-format conversion (YUV->RGBA).
 -    c->sws = sws_getContext(c->width, c->height, c->dec->pix_fmt,
 -                            c->width, c->height, AV_PIX_FMT_RGBA,
@@ -1044,7 +1236,34 @@ index 8674e4c..1759d63 100644
      c->pkt = av_packet_alloc();
      c->frame = av_frame_alloc();
      return c;
-@@ -85,7 +342,7 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+ }
+ 
++static int fpx_vfr_select(FpxCtx* c, int frame_index);
++
+ int fpx_width(void* h)  { return h ? ((FpxCtx*)h)->width  : 0; }
+ int fpx_height(void* h) { return h ? ((FpxCtx*)h)->height : 0; }
+ 
+@@ -73,9 +522,18 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+     if (!h || !out) return -1;
+     FpxCtx* c = (FpxCtx*)h;
+     if (out_size < c->width * c->height * 4) return -2;
++    if (c->vfr) { /* variable-rate: the same picture selection as the letterbox path */
++        int selected = fpx_vfr_select(c, frame_index);
++        if (selected < 0) return selected;
++        if (fpx_cpu_frame(c) < 0) { c->have_pos = 0; return -4; }
++        uint8_t* dst[4] = { out, NULL, NULL, NULL };
++        int dstln[4] = { c->width * 4, 0, 0, 0 };
++        sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize, 0, c->height, dst, dstln);
++        return 0;
++    }
+ 
+     // target PTS in stream time_base = frame_index * (1/frame_rate) / time_base
+-    int64_t target = av_rescale_q(frame_index, av_inv_q(c->frame_rate), c->time_base);
++    int64_t target = fpx_frame_floor(c, frame_index); /* nominal time minus a quarter frame */
+     // seek to keyframe at or before target, then decode forward (scrubbing path)
+     if (av_seek_frame(c->fmt, c->vindex, target, AVSEEK_FLAG_BACKWARD) < 0) return -3;
+     avcodec_flush_buffers(c->dec);
+@@ -85,7 +543,7 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1053,7 +1272,7 @@ index 8674e4c..1759d63 100644
                      int64_t pts = c->frame->best_effort_timestamp;
                      if (pts == AV_NOPTS_VALUE || pts >= target) {
                          uint8_t* dst[4] = { out, NULL, NULL, NULL };
-@@ -107,7 +364,7 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -107,7 +565,7 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      // remaining frames and take the first at/after target. Mirrors ffmpeg's end-of-stream drain.
      if (got != 0) {
          avcodec_send_packet(c->dec, NULL);
@@ -1062,16 +1281,45 @@ index 8674e4c..1759d63 100644
              int64_t pts = c->frame->best_effort_timestamp;
              if (pts == AV_NOPTS_VALUE || pts >= target) {
                  uint8_t* dst[4] = { out, NULL, NULL, NULL };
-@@ -129,7 +386,7 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+@@ -127,14 +585,33 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow, int oh) {
+     if (!h || !out || ow <= 0 || oh <= 0) return -1;
      FpxCtx* c = (FpxCtx*)h;
++    if (c->vfr) { /* variable-rate: the same picture selection as the letterbox path */
++        int selected = fpx_vfr_select(c, frame_index);
++        if (selected < 0) return selected;
++        if (fpx_cpu_frame(c) < 0) { c->have_pos = 0; return -4; }
++        if (!c->sws2 || c->sw != ow || c->sh != oh) {
++            if (c->sws2) sws_freeContext(c->sws2);
++            c->sws2 = sws_getContext(c->width, c->height, c->cpu_format,
++                                     ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
++            c->sw = ow; c->sh = oh;
++        }
++        if (!c->sws2) return -4;
++        uint8_t* dst[4] = { out, NULL, NULL, NULL };
++        int dstln[4] = { ow * 4, 0, 0, 0 };
++        sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize, 0, c->height, dst, dstln);
++        return 0;
++    }
      if (!c->sws2 || c->sw != ow || c->sh != oh) {
          if (c->sws2) sws_freeContext(c->sws2);
 -        c->sws2 = sws_getContext(c->width, c->height, c->dec->pix_fmt,
-+        c->sws2 = sws_getContext(c->width, c->height, c->cpu_format,
-                                  ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
+-                                 ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
++        c->sws2 = NULL;
          c->sw = ow; c->sh = oh;
++        /* Before the first decode the pixel format is unknown; fpx_cpu_frame creates the scaler
++         * for (sw, sh) once it is (creating it with no format aborted inside swscale). */
++        if (c->cpu_format != AV_PIX_FMT_NONE)
++            c->sws2 = sws_getContext(c->width, c->height, c->cpu_format,
++                                     ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
      }
-@@ -142,7 +399,7 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+-    if (!c->sws2) return -4;
+-    int64_t target = av_rescale_q(frame_index, av_inv_q(c->frame_rate), c->time_base);
++    int64_t target = fpx_frame_floor(c, frame_index); /* nominal time minus a quarter frame */
+     if (av_seek_frame(c->fmt, c->vindex, target, AVSEEK_FLAG_BACKWARD) < 0) return -3;
+     avcodec_flush_buffers(c->dec);
+     c->have_pos = 0; // sibling seek invalidates the _letterbox forward-decode position
+@@ -142,9 +619,10 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1079,8 +1327,11 @@ index 8674e4c..1759d63 100644
 +                while (fpx_receive(c) == 0) {
                      int64_t pts = c->frame->best_effort_timestamp;
                      if (pts == AV_NOPTS_VALUE || pts >= target) {
++                        if (!c->sws2) return -4;
                          uint8_t* dst[4] = { out, NULL, NULL, NULL };
-@@ -161,7 +418,7 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+                         int dstln[4] = { ow * 4, 0, 0, 0 };
+                         sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+@@ -161,9 +639,10 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
      // last ~GOP of a clip decodes instead of returning black.
      if (got != 0) {
          avcodec_send_packet(c->dec, NULL);
@@ -1088,8 +1339,11 @@ index 8674e4c..1759d63 100644
 +        while (fpx_receive(c) == 0) {
              int64_t pts = c->frame->best_effort_timestamp;
              if (pts == AV_NOPTS_VALUE || pts >= target) {
++                if (!c->sws2) return -4;
                  uint8_t* dst[4] = { out, NULL, NULL, NULL };
-@@ -182,7 +439,7 @@ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
+                 int dstln[4] = { ow * 4, 0, 0, 0 };
+                 sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+@@ -182,7 +661,7 @@ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
      FpxCtx* c = (FpxCtx*)h;
      if (!c->sws2 || c->sw != ow || c->sh != oh) {
          if (c->sws2) sws_freeContext(c->sws2);
@@ -1098,7 +1352,7 @@ index 8674e4c..1759d63 100644
                                   ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
          c->sw = ow; c->sh = oh;
      }
-@@ -191,7 +448,7 @@ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
+@@ -191,7 +670,7 @@ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1107,7 +1361,7 @@ index 8674e4c..1759d63 100644
                      uint8_t* dst[4] = { out, NULL, NULL, NULL };
                      int dstln[4] = { ow * 4, 0, 0, 0 };
                      sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
-@@ -222,7 +479,7 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+@@ -222,7 +701,7 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
      int ox = (ow - dw) / 2, oy = (oh - dh) / 2;
      if (!c->sws_lb || c->lb_dw != dw || c->lb_dh != dh) {
          if (c->sws_lb) sws_freeContext(c->sws_lb);
@@ -1116,7 +1370,7 @@ index 8674e4c..1759d63 100644
                                     dw, dh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
          c->lb_dw = dw; c->lb_dh = dh;
      }
-@@ -237,6 +494,220 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+@@ -237,6 +716,247 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
      return 0;
  }
  
@@ -1128,8 +1382,11 @@ index 8674e4c..1759d63 100644
 +    int transfer = frame->color_trc;
 +    if (transfer == AVCOL_TRC_UNSPECIFIED) transfer = c->dec->color_trc;
 +    int hdr = transfer == AVCOL_TRC_SMPTE2084 || transfer == AVCOL_TRC_ARIB_STD_B67;
-+    if ((!working_hdr && !hdr) || (working_hdr && transfer == AVCOL_TRC_SMPTE2084 &&
-+        frame->color_primaries == AVCOL_PRI_BT2020)) return frame;
++    int identity = (!working_hdr && !hdr) || (frame->color_primaries == AVCOL_PRI_BT2020 &&
++        ((working_hdr == 1 && transfer == AVCOL_TRC_SMPTE2084) || (working_hdr == 2 && transfer == AVCOL_TRC_ARIB_STD_B67)));
++    // Exports (reference colour) need exact 16-bit RGB even when the transfer is unchanged;
++    // a frame that is already 16-bit planar RGB needs no conversion.
++    if (identity && (preview_enabled || frame->format == AV_PIX_FMT_GBRP16LE)) return frame;
 +    if (c->color_graph && (c->color_width != dw || c->color_height != dh)) {
 +        av_frame_free(&c->color_frame); avfilter_graph_free(&c->color_graph);
 +    }
@@ -1152,16 +1409,40 @@ index 8674e4c..1759d63 100644
 +            avfilter_graph_free(&graph); return NULL;
 +        }
 +        const char* chain;
-+        char sdr_chain[512];
-+        if (!working_hdr) {
++        char sdr_chain[640];
++        // Matrix and range only, with swscale's interpretation of untagged input: BT.601
++        // matrix, limited range unless tagged full; RGB input keeps its values.
++        char exact[160];
++        {
++            const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(frame->format);
++            // Odd subsampled sizes are first upsampled to 16-bit RGB below (zscale refuses them).
++            int odd = d && ((frame->width & ((1 << d->log2_chroma_w)-1)) || (frame->height & ((1 << d->log2_chroma_h)-1)));
++            int rgb_input = odd || (d && (d->flags & AV_PIX_FMT_FLAG_RGB));
++            int spc = frame->colorspace == AVCOL_SPC_UNSPECIFIED ? c->dec->colorspace : frame->colorspace;
++            const char* matrix = rgb_input ? "gbr" : spc == AVCOL_SPC_BT709 ? "709" :
++                spc == AVCOL_SPC_BT2020_NCL ? "2020_ncl" : spc == AVCOL_SPC_BT2020_CL ? "2020_cl" :
++                spc == AVCOL_SPC_SMPTE240M ? "240m" : "470bg";
++            const char* range = rgb_input || frame->color_range == AVCOL_RANGE_JPEG ? "full" : "limited";
++            snprintf(exact, sizeof(exact), "zscale=min=%s:rin=%s:m=gbr:r=full,format=gbrp16le", matrix, range);
++        }
++        const char* target = working_hdr == 2 ? "arib-std-b67" : "smpte2084";
++        if (identity) {
++            chain = exact;
++        }
++        else if (!working_hdr) {
 +            // Preview resolves HDR at the requested picture size. Native-size exports
 +            // still process native dimensions, while a monitor avoids 4K FP32 intermediates.
 +            snprintf(sdr_chain, sizeof(sdr_chain), "zscale=w=%d:h=%d:transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=hable:desat=2,zscale=transfer=bt709:matrix=gbr:range=full,format=gbrp16le", dw, dh);
 +            chain = sdr_chain;
 +        }
-+        else if (hdr) chain = "zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt2020:transfer=smpte2084:matrix=gbr:range=full,format=gbrp16le";
++        else if (hdr) {
++            snprintf(sdr_chain, sizeof(sdr_chain), "zscale=transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt2020:transfer=%s:matrix=gbr:range=full,format=gbrp16le", target);
++            chain = sdr_chain;
++        }
 +        else {
-+            snprintf(sdr_chain, sizeof(sdr_chain), "format=gbrp16le,zscale=pin=bt709:tin=bt709:min=gbr:rin=full:p=bt709:t=linear:m=gbr:r=full:npl=100,format=gbrpf32le,zscale=pin=bt709:tin=linear:min=gbr:rin=full:p=bt2020:t=smpte2084:m=gbr:r=full:npl=100,format=gbrp16le");
++            // SDR into an HDR master: exact matrix/range first (swscale's 16-bit expansion lost
++            // 0.39 %), then SDR white = 100 cd/m2 through linear light.
++            snprintf(sdr_chain, sizeof(sdr_chain), "%s,zscale=pin=bt709:tin=bt709:min=gbr:rin=full:p=bt709:t=linear:m=gbr:r=full:npl=100,format=gbrpf32le,zscale=pin=bt709:tin=linear:min=gbr:rin=full:p=bt2020:t=%s:m=gbr:r=full:npl=100,format=gbrp16le", exact, target);
 +            chain = sdr_chain;
 +        }
 +        // zscale rejects odd subsampled visible dimensions. Upsample only that
@@ -1337,20 +1618,85 @@ index 8674e4c..1759d63 100644
  // Like fpx_decode_frame_scaled but ASPECT-PRESERVING (letterbox/pillarbox into ow x oh).
  // Forward-decode window (frames): a request this many frames AHEAD of the current decoder position
  // (or fewer) decodes forward WITHOUT seeking — the sequential playback/render case. A larger forward
-@@ -245,9 +716,10 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+@@ -245,10 +965,70 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
  // returns the exact frame); it only trades a seek for a forward decode. ~1 GOP is the sweet spot.
  #define FPX_SEQ_FWD_WINDOW 300
  
 -int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int ow, int oh) {
++/* Variable-rate selection: the picture on screen at t = N / avg_frame_rate, i.e. the last frame
++ * whose timestamp is at or before t plus a quarter frame (the same rounding allowance as the
++ * constant-rate rule). Deciding that needs the next frame's timestamp, which is kept for the
++ * following call, so sequential export decodes every frame once. Returns 0 with c->frame set. */
++static int fpx_vfr_select(FpxCtx* c, int frame_index) {
++    /* floor((N + 1/4) / avg) in time_base units: a timestamp is on screen at N if it is <= this */
++    const AVRational quarter = { c->frame_rate.den, c->frame_rate.num * 4 };
++    int64_t limit = av_rescale_q_rnd(4 * (int64_t)frame_index + 1, quarter, c->time_base, AV_ROUND_DOWN);
++    int64_t window = av_rescale_q(FPX_SEQ_FWD_WINDOW, av_inv_q(c->frame_rate), c->time_base);
++    int forward = c->have_pos && c->vfr_held_ok && c->vfr_held->best_effort_timestamp != AV_NOPTS_VALUE &&
++                  c->vfr_held->best_effort_timestamp <= limit && limit - c->vfr_held->best_effort_timestamp <= window;
++    if (!forward) {
++        /* One second early: the picture on screen at t may have started long before t, and a
++         * keyframe's decode timestamp can precede pictures shown before it. */
++        int64_t seek_to = limit - av_rescale_q(1, (AVRational){1, 1}, c->time_base);
++        if (av_seek_frame(c->fmt, c->vindex, seek_to, AVSEEK_FLAG_BACKWARD) < 0 &&
++            av_seek_frame(c->fmt, c->vindex, limit, AVSEEK_FLAG_BACKWARD) < 0) return -3;
++        avcodec_flush_buffers(c->dec);
++        av_frame_unref(c->vfr_held); av_frame_unref(c->vfr_next);
++        c->vfr_held_ok = c->vfr_next_ok = 0;
++        c->have_pos = 1;
++    }
++    int eof_sent = 0;
++    for (;;) {
++        int64_t pts;
++        if (c->vfr_next_ok) {
++            pts = c->vfr_next->best_effort_timestamp;
++            if (pts != AV_NOPTS_VALUE && pts > limit && c->vfr_held_ok) break;   /* held is on screen at t */
++            av_frame_unref(c->vfr_held); av_frame_move_ref(c->vfr_held, c->vfr_next);
++            c->vfr_held_ok = 1; c->vfr_next_ok = 0;
++            if (pts == AV_NOPTS_VALUE || pts > limit) break;   /* first picture is after t: show it */
++            continue;
++        }
++        int r = fpx_pull(c, c->vfr_next);
++        if (r == 0) { c->vfr_next_ok = 1; continue; }
++        if (r == AVERROR_EOF) break;                           /* the held picture lasts to the end */
++        if (eof_sent) break;
++        int sent = 0;
++        while (av_read_frame(c->fmt, c->pkt) >= 0) {
++            if (c->pkt->stream_index == c->vindex) {
++                avcodec_send_packet(c->dec, c->pkt); av_packet_unref(c->pkt); sent = 1; break;
++            }
++            av_packet_unref(c->pkt);
++        }
++        if (!sent) { avcodec_send_packet(c->dec, NULL); eof_sent = 1; }
++    }
++    if (!c->vfr_held_ok) { c->have_pos = 0; return -3; }
++    av_frame_unref(c->frame);
++    if (av_frame_ref(c->frame, c->vfr_held) < 0) { c->have_pos = 0; return -4; }
++    return 0;
++}
++
 +static int fpx_decode_letterbox(void* h, int frame_index, void* out, int ow, int oh, int high) {
      if (!h || !out || ow <= 0 || oh <= 0) return -1;
      FpxCtx* c = (FpxCtx*)h;
+-    int64_t target = av_rescale_q(frame_index, av_inv_q(c->frame_rate), c->time_base);
++    if (c->vfr) {
++        int selected = fpx_vfr_select(c, frame_index);
++        if (selected < 0) return selected;
++        if (!high && fpx_cpu_frame(c) < 0) { c->have_pos = 0; return -4; }
++        if ((high==2 ? fpx_hi_blit_impl(c,NULL,ow,oh,(const uint16_t**)out) : high ? fpx_hi_blit(c, (float*)out, ow, oh) : fpx_lb_blit(c, (unsigned char*)out, ow, oh)) < 0) { c->have_pos = 0; return -4; }
++        return 0;
++    }
 +    int64_t selected_started=av_gettime_relative();
-     int64_t target = av_rescale_q(frame_index, av_inv_q(c->frame_rate), c->time_base);
++    int64_t target = fpx_frame_floor(c, frame_index); /* nominal time minus a quarter frame */
  
      // Decide seek vs forward-decode. We can decode FORWARD from the current position (no seek) only
-@@ -271,13 +743,16 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
-     // Return the FIRST frame with pts >= target (frame-accurate; identical selection to before).
+     // when the position is known AND the target is strictly ahead of it AND within FPX_SEQ_FWD_WINDOW
+@@ -268,16 +1048,19 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
+     // reordered frames that must be received before feeding new packets), feed a packet only when the
+     // decoder asks (EAGAIN), and at end-of-packets flush (send NULL) to drain the tail GOP so a
+     // clip's last frames decode instead of returning black (preserves the b223433 EOF-drain fix).
+-    // Return the FIRST frame with pts >= target (frame-accurate; identical selection to before).
++    // Return the FIRST frame with pts >= target (fpx_frame_floor: nominal time minus a quarter frame).
      int eof_sent = 0;
      for (;;) {
 -        int r = avcodec_receive_frame(c->dec, c->frame);
@@ -1368,7 +1714,7 @@ index 8674e4c..1759d63 100644
                  return 0;
              }
              continue; // frame is before target: drop it and keep receiving
-@@ -302,6 +777,20 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
+@@ -302,15 +1085,30 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
      }
  }
  
@@ -1389,7 +1735,9 @@ index 8674e4c..1759d63 100644
  // Aspect-preserving sequential decode (no seek) — for playback.
  int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
      if (!h || !out || ow <= 0 || oh <= 0) return -1;
-@@ -310,7 +799,7 @@ int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
+     FpxCtx* c = (FpxCtx*)h;
++    c->have_pos = 0; /* reads past the tracked position: the next indexed decode seeks */
+     int got = -1;
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1398,7 +1746,13 @@ index 8674e4c..1759d63 100644
                      if (fpx_lb_blit(c, out, ow, oh) < 0) { av_packet_unref(c->pkt); return -4; }
                      got = 0; break;
                  }
-@@ -332,7 +821,7 @@ int fpx_decode_next_rgba(void* h, unsigned char* out, int out_size) {
+@@ -327,12 +1125,13 @@ int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
+ int fpx_decode_next_rgba(void* h, unsigned char* out, int out_size) {
+     if (!h || !out) return -1;
+     FpxCtx* c = (FpxCtx*)h;
++    c->have_pos = 0; /* reads past the tracked position: the next indexed decode seeks */
+     if (out_size < c->width * c->height * 4) return -2;
+     int got = -1;
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1407,7 +1761,7 @@ index 8674e4c..1759d63 100644
                      uint8_t* dst[4] = { out, NULL, NULL, NULL };
                      int dstln[4] = { c->width * 4, 0, 0, 0 };
                      sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize,
-@@ -359,7 +848,7 @@ int fpx_nframes(void* h) {
+@@ -359,7 +1158,7 @@ int fpx_nframes(void* h) {
      if (st->nb_frames > 0) return (int)st->nb_frames;
      if (c->fmt->duration > 0 && c->frame_rate.num > 0) {
          double secs = (double)c->fmt->duration / AV_TIME_BASE;
@@ -1416,7 +1770,7 @@ index 8674e4c..1759d63 100644
      }
      return 0;
  }
-@@ -367,10 +856,20 @@ int fpx_nframes(void* h) {
+@@ -367,10 +1166,22 @@ int fpx_nframes(void* h) {
  void fpx_close(void* h) {
      if (!h) return;
      FpxCtx* c = (FpxCtx*)h;
@@ -1429,6 +1783,8 @@ index 8674e4c..1759d63 100644
      if (c->sws_lb) sws_freeContext(c->sws_lb);   // letterbox scaler (fpx_lb_blit) — was leaked on close
 +    if (c->hw_transfer) av_frame_free(&c->hw_transfer);
      if (c->frame) av_frame_free(&c->frame);
++    if (c->vfr_held) av_frame_free(&c->vfr_held);
++    if (c->vfr_next) av_frame_free(&c->vfr_next);
 +#ifdef _WIN32
 +    fpx_transfer_clear(c);
 +    genesis_preview_close(&c->gpu_preview);
@@ -1438,18 +1794,126 @@ index 8674e4c..1759d63 100644
      if (c->dec) avcodec_free_context(&c->dec);
      if (c->fmt) avformat_close_input(&c->fmt);
 diff --git a/gcompose/csrc/fpx_encode.c b/gcompose/csrc/fpx_encode.c
-index 805883d..0bf3afd 100644
+index 805883d..666ec81 100644
 --- a/gcompose/csrc/fpx_encode.c
 +++ b/gcompose/csrc/fpx_encode.c
-@@ -30,6 +30,7 @@
+@@ -25,13 +25,115 @@
+ #include <libavutil/imgutils.h>
+ #include <libavutil/opt.h>
+ #include <libavutil/channel_layout.h>
++#include <libavutil/mastering_display_metadata.h>
++#include <math.h>
+ #include <string.h>
+ #include <stdlib.h>
  #include <stdio.h>
  
  // MILLISEC_TIMEBASE (FFUtils.cpp): {1,1000} — vmat.time_stamp is SECONDS, pts feed is ms.
 +extern int fpx_working_hdr(void);
  static const AVRational MILLISEC_TIMEBASE = {1, 1000};
  
++// Lane G: HDR export metadata. master-display uses x265's text form
++// "G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min)" (chromaticity in 0.00002, luminance in 0.0001 cd/m2);
++// max-cll is "MaxCLL,MaxFALL" in cd/m2. Both are written only when given.
++static int g_md_set = 0, g_cll_set = 0;
++static unsigned g_md[10];            // gx gy bx by rx ry wx wy max min
++static unsigned g_cll[2];
++static char g_md_text[160], g_cll_text[40];
++int fpx_set_mastering(const char* master_display, const char* max_cll) {
++    g_md_set = g_cll_set = 0;
++    if (master_display) {
++        char tail = 0;
++        if (sscanf(master_display, "G(%u,%u)B(%u,%u)R(%u,%u)WP(%u,%u)L(%u,%u)%c", &g_md[0], &g_md[1], &g_md[2],
++                   &g_md[3], &g_md[4], &g_md[5], &g_md[6], &g_md[7], &g_md[8], &g_md[9], &tail) != 10) return -1;
++        for (int i = 0; i < 8; ++i) if (g_md[i] > 50000) return -1;
++        if (g_md[8] <= g_md[9] || g_md[8] == 0) return -1;
++        snprintf(g_md_text, sizeof g_md_text, "%s", master_display);
++        g_md_set = 1;
++    }
++    if (max_cll) {
++        char tail = 0;
++        if (sscanf(max_cll, "%u,%u%c", &g_cll[0], &g_cll[1], &tail) != 2 || g_cll[0] > 65535 || g_cll[1] > 65535 ||
++            g_cll[1] > g_cll[0]) return -1;
++        snprintf(g_cll_text, sizeof g_cll_text, "%s", max_cll);
++        g_cll_set = 1;
++    }
++    return 0;
++}
++
++// The x265 SEI (mastering display, content light) for an HDR libx265 context. The encoder
++// context is rebuilt by fpx_enc_set_quality, so both places call this before opening.
++static int x265_hdr_params(AVCodecContext* ctx) {
++    if (fpx_working_hdr() != 1 || !ctx->codec || strcmp(ctx->codec->name, "libx265") || !(g_md_set || g_cll_set)) return 0;
++    char params[320];
++    snprintf(params, sizeof params, "hdr10=1:repeat-headers=1%s%s%s%s", g_md_set ? ":master-display=" : "",
++             g_md_set ? g_md_text : "", g_cll_set ? ":max-cll=" : "", g_cll_set ? g_cll_text : "");
++    return av_opt_set(ctx->priv_data, "x265-params", params, 0);
++}
++// The container copy (Matroska writes it; MP4 carries the SEI). Rebuilding codecpar from a
++// context drops coded side data, so this runs after every avcodec_parameters_from_context.
++static int stream_hdr_side_data(AVStream* st) {
++    if (fpx_working_hdr() != 1) return 0;   // HDR10 (PQ) metadata only
++    if (g_md_set) {
++        AVPacketSideData* sd = av_packet_side_data_new(&st->codecpar->coded_side_data, &st->codecpar->nb_coded_side_data,
++            AV_PKT_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata), 0);
++        if (!sd) return -1;
++        AVMasteringDisplayMetadata* m = (AVMasteringDisplayMetadata*)sd->data;
++        memset(m, 0, sizeof *m);
++        // FFmpeg's primaries order is R, G, B; x265 text order is G, B, R.
++        m->display_primaries[0][0] = av_make_q(g_md[4], 50000); m->display_primaries[0][1] = av_make_q(g_md[5], 50000);
++        m->display_primaries[1][0] = av_make_q(g_md[0], 50000); m->display_primaries[1][1] = av_make_q(g_md[1], 50000);
++        m->display_primaries[2][0] = av_make_q(g_md[2], 50000); m->display_primaries[2][1] = av_make_q(g_md[3], 50000);
++        m->white_point[0] = av_make_q(g_md[6], 50000); m->white_point[1] = av_make_q(g_md[7], 50000);
++        m->max_luminance = av_make_q(g_md[8], 10000); m->min_luminance = av_make_q(g_md[9], 10000);
++        m->has_primaries = 1; m->has_luminance = 1;
++    }
++    if (g_cll_set) {
++        AVPacketSideData* sd = av_packet_side_data_new(&st->codecpar->coded_side_data, &st->codecpar->nb_coded_side_data,
++            AV_PKT_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata), 0);
++        if (!sd) return -1;
++        AVContentLightMetadata* c = (AVContentLightMetadata*)sd->data;
++        c->MaxCLL = g_cll[0]; c->MaxFALL = g_cll[1];
++    }
++    return 0;
++}
++
++// Content light of the RGB master as encoded (CTA-861.3: MaxCLL = largest max(R,G,B) of any
++// pixel, MaxFALL = largest per-frame mean of max(R,G,B), in cd/m2 through the PQ EOTF).
++static char g_light_report[1024];    // optional file receiving "MaxCLL MaxFALL frames"
++void fpx_set_light_report(const char* path) { snprintf(g_light_report, sizeof g_light_report, "%s", path ? path : ""); }
++static double* g_pq_nits = NULL;     // 65536-entry PQ EOTF of 16-bit full-range codes
++static double g_max_cll = 0.0, g_max_fall = 0.0;
++static long long g_light_frames = 0;
++static const double* pq_table(void) {
++    if (g_pq_nits) return g_pq_nits;
++    double* t = (double*)malloc(65536 * sizeof(double));
++    if (!t) return NULL;
++    const double m1 = 2610.0 / 16384.0, m2 = 2523.0 / 4096.0 * 128.0;
++    const double c1 = 3424.0 / 4096.0, c2 = 2413.0 / 4096.0 * 32.0, c3 = 2392.0 / 4096.0 * 32.0;
++    for (int k = 0; k < 65536; ++k) {
++        double p = pow(k / 65535.0, 1.0 / m2), n = p - c1;
++        t[k] = n > 0.0 ? 10000.0 * pow(n / (c2 - c3 * p), 1.0 / m1) : 0.0;
++    }
++    g_pq_nits = t;
++    return t;
++}
++static void measure_light(const uint16_t* rgba16, int pixels) {
++    const double* t = pq_table();
++    if (!t || pixels <= 0) return;
++    double sum = 0.0, peak = g_max_cll;
++    for (int i = 0; i < pixels; ++i) {
++        double r = t[rgba16[i * 4]], g = t[rgba16[i * 4 + 1]], b = t[rgba16[i * 4 + 2]];
++        double m = r > g ? r : g; if (b > m) m = b;
++        sum += m; if (m > peak) peak = m;
++    }
++    g_max_cll = peak;
++    if (sum / pixels > g_max_fall) g_max_fall = sum / pixels;
++    ++g_light_frames;
++}
++
  typedef struct {
-@@ -122,20 +123,50 @@ int fpx_enc_config_video(void* h, const char* codecName,
+     AVFormatContext* fmt;
+     char url[1024];
+@@ -122,20 +224,50 @@ int fpx_enc_config_video(void* h, const char* codecName,
  
      // pick first non-hwaccel pixel format the encoder supports (cpp:711-729)
      enum AVPixelFormat pixfmt = AV_PIX_FMT_NONE;
@@ -1497,15 +1961,26 @@ index 805883d..0bf3afd 100644
      vctx->pix_fmt = pixfmt;                 // cpp:850
 +    int hdr = fpx_working_hdr();
 +    vctx->color_primaries = hdr ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
-+    vctx->color_trc = hdr ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_BT709;
++    vctx->color_trc = hdr == 2 ? AVCOL_TRC_ARIB_STD_B67 : (hdr ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_BT709);
 +    int rgb = (av_pix_fmt_desc_get(pixfmt)->flags & AV_PIX_FMT_FLAG_RGB) != 0;
 +    vctx->colorspace = rgb ? AVCOL_SPC_RGB : (hdr ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709);
 +    vctx->color_range = rgb ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
      vctx->width = width;                    // cpp:851
      vctx->height = height;                  // cpp:852
      vctx->time_base = (AVRational){ fps_den, fps_num };  // cpp:853
-@@ -163,15 +194,21 @@ int fpx_enc_config_video(void* h, const char* codecName,
+@@ -152,6 +284,7 @@ int fpx_enc_config_video(void* h, const char* codecName,
+     // returns <0 from av_opt_set harmlessly (e.g. mpeg4).
+     if (gop > 0) vctx->gop_size = gop;
+     if (preset && preset[0]) av_opt_set(vctx->priv_data, "preset", preset, 0);
++    if (x265_hdr_params(vctx) < 0) { avcodec_free_context(&vctx); return -9; }
+ 
+     if (avcodec_open2(vctx, venc, NULL) < 0) { avcodec_free_context(&vctx); return -4; }
+ 
+@@ -161,17 +294,24 @@ int fpx_enc_config_video(void* h, const char* codecName,
+     vstm->time_base = vctx->time_base;                    // cpp:696
+     vstm->avg_frame_rate = vctx->framerate;               // cpp:697
      avcodec_parameters_from_context(vstm->codecpar, vctx);// cpp:698
++    if (stream_hdr_side_data(vstm) < 0) return -10;
  
      // RGBA(input) -> encoder pix_fmt, BICUBIC (matches decode shim's scaler family).
 -    e->vsws = sws_getContext(in_w, in_h, AV_PIX_FMT_RGBA,
@@ -1527,7 +2002,7 @@ index 805883d..0bf3afd 100644
      if (av_frame_get_buffer(e->vfrm, 0) < 0) return -7;
  
      e->venc = venc; e->vctx = vctx; e->vstm = vstm;
-@@ -204,6 +241,11 @@ int fpx_enc_set_quality(void* h, int crf, int gop, const char* preset) {
+@@ -204,6 +344,11 @@ int fpx_enc_set_quality(void* h, int crf, int gop, const char* preset) {
      nv->pix_fmt = e->vctx->pix_fmt;
      nv->width = e->vctx->width;
      nv->height = e->vctx->height;
@@ -1539,7 +2014,23 @@ index 805883d..0bf3afd 100644
      nv->time_base = e->vctx->time_base;
      nv->framerate = e->vctx->framerate;
      nv->sample_aspect_ratio = e->vctx->sample_aspect_ratio;
-@@ -252,7 +294,14 @@ int fpx_enc_config_audio(void* h, const char* codecName,
+@@ -230,6 +375,7 @@ int fpx_enc_set_quality(void* h, int crf, int gop, const char* preset) {
+     nv->gop_size = (gop > 0) ? gop : e->vctx->gop_size;
+     if (preset && preset[0]) av_opt_set(nv->priv_data, "preset", preset, 0);
+ 
++    if (x265_hdr_params(nv) < 0) { avcodec_free_context(&nv); return -9; }
+     if (avcodec_open2(nv, e->venc, NULL) < 0) { avcodec_free_context(&nv); return -5; }
+ 
+     // Swap the new context in, rebuild the stream codecpar, and re-point the reusable input frame's
+@@ -237,6 +383,7 @@ int fpx_enc_set_quality(void* h, int crf, int gop, const char* preset) {
+     avcodec_free_context(&e->vctx);
+     e->vctx = nv;
+     avcodec_parameters_from_context(e->vstm->codecpar, nv);
++    if (stream_hdr_side_data(e->vstm) < 0) return -10;
+     e->vstm->time_base = nv->time_base;
+     e->vstm->avg_frame_rate = nv->framerate;
+     return 0;
+@@ -252,7 +399,14 @@ int fpx_enc_config_audio(void* h, const char* codecName,
      const AVCodec* aenc = avcodec_find_encoder_by_name(codecName);
      if (!aenc || aenc->type != AVMEDIA_TYPE_AUDIO) return -2;
  
@@ -1555,40 +2046,105 @@ index 805883d..0bf3afd 100644
                                                     : AV_SAMPLE_FMT_FLT;   // cpp:930-933
  
      AVCodecContext* actx = avcodec_alloc_context3(aenc);
-@@ -314,22 +363,22 @@ int fpx_enc_video_frame_f32(void* h, const float* rgba_f32, int in_w, int in_h,
+@@ -298,38 +452,30 @@ int fpx_enc_start(void* h) {
+     if (!h) return -1;
+     FpxEnc* e = (FpxEnc*)h;
+     if (e->header_written) return 0;
++    // MP4/MOV edit lists use the movie timescale (1000 Hz by default), so a 1600-sample
++    // track is declared as 33 ms = 1584 samples and players that honour the edit list drop
++    // its last samples. The audio sample rate makes the declared duration exact (video
++    // frames at 24/25/30/50/60 fps stay whole). Muxers without the option ignore it.
++    if (e->aidx >= 0 && e->asr > 0 && e->fmt->priv_data)
++        (void)av_opt_set_int(e->fmt->priv_data, "movie_timescale", e->asr, 0);
+     int r = avformat_write_header(e->fmt, NULL);
+     if (r < 0) return r;
+     e->header_written = 1;
+     return 0;
+ }
+ 
+-// EncodeVideoFrame: input is packed RGBA f32 in [0,1] (Mojo ImageMat), in_w*in_h*4 floats.
+-// ts_sec = ImMat.time_stamp (seconds). Reproduces ConvertImMatToAVFrame (cpp:1080-1092):
+-//   pts = rescale(ts_sec*1000, MILLISEC_TIMEBASE, vctx->time_base).
+-// rgba8 is built from the f32 input, sws_scale to encoder pix_fmt, then send/recv/mux.
+-int fpx_enc_video_frame_f32(void* h, const float* rgba_f32, int in_w, int in_h, double ts_sec) {
++// Encode one RGBA64LE frame (in_w*in_h*4 uint16, the value fpx_enc_video_frame_f32 derives from
++// its float input): sws_scale to the encoder pix_fmt, then send/recv/mux.
++int fpx_enc_video_frame_u16(void* h, const uint16_t* rgba16, int in_w, int in_h, double ts_sec) {
+     if (!h) return -1;
+     FpxEnc* e = (FpxEnc*)h;
      if (e->vidx < 0 || !e->vctx) return -2;
      if (in_w != e->vw || in_h != e->vh) return -3;
- 
+-
 -    // f32[0,1] -> RGBA8 (the input the encoder's sws expects).
-+    // FP32 compositor -> RGBA64LE; only the selected output codec reduces precision.
-     int n = in_w * in_h * 4;
+-    int n = in_w * in_h * 4;
 -    uint8_t* rgba8 = (uint8_t*)malloc((size_t)n);
 -    if (!rgba8) return -4;
-+    uint16_t* rgba16 = (uint16_t*)malloc((size_t)n * sizeof(uint16_t));
-+    if (!rgba16) return -4;
-     for (int i = 0; i < n; i++) {
+-    for (int i = 0; i < n; i++) {
 -        float v = rgba_f32[i] * 255.0f + 0.5f;
-+        float v = rgba_f32[i] * 65535.0f + 0.5f;
-         if (v < 0.0f) v = 0.0f;
+-        if (v < 0.0f) v = 0.0f;
 -        if (v > 255.0f) v = 255.0f;
 -        rgba8[i] = (uint8_t)v;
-+        if (v > 65535.0f) v = 65535.0f;
-+        rgba16[i] = (uint16_t)v;
-     }
- 
+-    }
+-
 -    if (av_frame_make_writable(e->vfrm) < 0) { free(rgba8); return -5; }
 -    const uint8_t* src[4] = { rgba8, NULL, NULL, NULL };
 -    int srcln[4] = { in_w * 4, 0, 0, 0 };
-+    if (av_frame_make_writable(e->vfrm) < 0) { free(rgba16); return -5; }
++    if (fpx_working_hdr() == 1) measure_light(rgba16, in_w * in_h);
++    if (av_frame_make_writable(e->vfrm) < 0) return -5;
 +    const uint8_t* src[4] = { (const uint8_t*)rgba16, NULL, NULL, NULL };
 +    int srcln[4] = { in_w * 8, 0, 0, 0 };
      sws_scale(e->vsws, src, srcln, 0, in_h, e->vfrm->data, e->vfrm->linesize);
 -    free(rgba8);
-+    free(rgba16);
  
      int64_t pts = av_rescale_q((int64_t)(ts_sec * 1000.0), MILLISEC_TIMEBASE, e->vctx->time_base);
      e->vfrm->pts = pts;
-@@ -418,17 +467,23 @@ int fpx_enc_finish(void* h) {
+@@ -340,6 +486,31 @@ int fpx_enc_video_frame_f32(void* h, const float* rgba_f32, int in_w, int in_h,
+     return fpx__drain(e, e->vctx, e->vstm);
+ }
+ 
++// EncodeVideoFrame: input is packed RGBA f32 in [0,1] (Mojo ImageMat), in_w*in_h*4 floats.
++// ts_sec = ImMat.time_stamp (seconds). Reproduces ConvertImMatToAVFrame (cpp:1080-1092):
++//   pts = rescale(ts_sec*1000, MILLISEC_TIMEBASE, vctx->time_base).
++// RGBA64LE is built from the f32 input, then fpx_enc_video_frame_u16.
++int fpx_enc_video_frame_f32(void* h, const float* rgba_f32, int in_w, int in_h, double ts_sec) {
++    if (!h) return -1;
++    FpxEnc* e = (FpxEnc*)h;
++    if (e->vidx < 0 || !e->vctx) return -2;
++    if (in_w != e->vw || in_h != e->vh) return -3;
++
++    // FP32 compositor -> RGBA64LE; only the selected output codec reduces precision.
++    int n = in_w * in_h * 4;
++    uint16_t* rgba16 = (uint16_t*)malloc((size_t)n * sizeof(uint16_t));
++    if (!rgba16) return -4;
++    for (int i = 0; i < n; i++) {
++        float v = rgba_f32[i] * 65535.0f + 0.5f;
++        if (v < 0.0f) v = 0.0f;
++        if (v > 65535.0f) v = 65535.0f;
++        rgba16[i] = (uint16_t)v;
++    }
++    int ret = fpx_enc_video_frame_u16(h, rgba16, in_w, in_h, ts_sec);
++    free(rgba16);
++    return ret;
++}
++
+ // internal: send the accumulated audio frame `afrm` to the encoder + drain.
+ static int fpx__send_audio_frame(FpxEnc* e) {
+     e->afrm->pts = e->anext_pts;
+@@ -414,21 +585,37 @@ int fpx_enc_finish(void* h) {
+     if (!h) return -1;
+     FpxEnc* e = (FpxEnc*)h;
+     int ret = 0;
++    if (g_light_frames > 0) {
++        fprintf(stderr, "[gcompose] content_light measured max_cll=%.4f max_fall=%.4f frames=%lld\n",
++                g_max_cll, g_max_fall, g_light_frames);
++        if (g_light_report[0]) {
++            FILE* f = fopen(g_light_report, "w");
++            if (f) { fprintf(f, "%.4f %.4f %lld\n", g_max_cll, g_max_fall, g_light_frames); fclose(f); }
++            else fprintf(stderr, "[GA_HDR_LIGHT_REPORT] Cannot write the content light report\n");
++        }
++        g_max_cll = g_max_fall = 0.0; g_light_frames = 0;
++    }
+ 
      // flush partial audio frame, then send EOF (cpp:325-339,1234)
      if (e->aidx >= 0 && e->actx) {
          if (e->afrm && e->afrm_off > 0) {
@@ -1623,7 +2179,7 @@ index 805883d..0bf3afd 100644
              int r = fpx__send_audio_frame(e);
              if (r < 0) ret = r;
 diff --git a/gcompose/csrc/fpx_gpu.c b/gcompose/csrc/fpx_gpu.c
-index 0705636..e1957b2 100644
+index 0705636..a669ffd 100644
 --- a/gcompose/csrc/fpx_gpu.c
 +++ b/gcompose/csrc/fpx_gpu.c
 @@ -24,10 +24,17 @@
@@ -1655,15 +2211,47 @@ index 0705636..e1957b2 100644
  static cl_mem g_hist = NULL;      // 3*256 int histogram bins
  static cl_mem g_grid = NULL;      // 256*256 int scope accumulator (waveform / vectorscope)
  static cl_mem g_parade = NULL;    // 3*256*256 int scope accumulator (RGB parade: one panel per channel)
-@@ -48,6 +57,7 @@ static cl_mem g_scope = NULL;     // 256*256*4 byte rendered scope image
+@@ -48,11 +57,39 @@ static cl_mem g_scope = NULL;     // 256*256*4 byte rendered scope image
  static cl_mem g_tmp = NULL;       // VW*VH*4 float scratch (P2: transform source copy / blur ping-pong)
  static cl_mem g_tmp2 = NULL;      // VW*VH*4 float scratch #2 (P9: glow bright-pass + blur partner)
  static int g_ready = 0;
 +static int g_compound = 0;
++// Lane G: --linear selects linear-light compositing; the mode follows the working space.
++static int g_linear = 0;
++extern int fpx_working_hdr(void);
++void fpx_set_linear(int on) { g_linear = on != 0; }
++int fpx_linear_mode(void) { return g_linear ? (fpx_working_hdr() == 2 ? 3 : fpx_working_hdr() ? 2 : 1) : 0; }
  
  // every per-pixel kernel; VW/VH injected as -D build options.
  static const char* KSRC =
-@@ -61,6 +71,12 @@ static const char* KSRC =
+ "#define IDX(x,y) (((y)*VW+(x))*4)\n"
+ "float clamp01(float v){ return v<0.0f?0.0f:(v>1.0f?1.0f:v); }\n"
++// Lane G linear light: GL_MODE 0 = blend the encoded working signal (original behaviour),
++// 1 = SDR working space linearized with the BT.1886 EOTF (gamma 2.4, zero black),
++// 2 = PQ working space linearized with the ST 2084 EOTF (1.0 = 10000 cd/m2). Compositing,
++// opacity, blend modes, transitions, transform sampling, blur and fade use these when GL_MODE>0.
++"#ifndef GL_MODE\n#define GL_MODE 0\n#endif\n"
++"#if GL_MODE==1\n"
++"float fpx_lin(float v){ return v>0.0f?pow(v,2.4f):0.0f; }\n"
++"float fpx_enc(float v){ return v>0.0f?pow(v,1.0f/2.4f):0.0f; }\n"
++"#elif GL_MODE==3\n"
++// HLG: scene light through the BT.2100 inverse OETF / OETF (a, b, c as printed in Table 5).
++"float fpx_lin(float v){ v=fmax(v,0.0f); return v<=0.5f?v*v/3.0f:(exp((v-0.55991073f)/0.17883277f)+0.28466892f)/12.0f; }\n"
++"float fpx_enc(float e){ e=fmax(e,0.0f); return e<=1.0f/12.0f?sqrt(3.0f*e):0.17883277f*log(12.0f*e-0.28466892f)+0.55991073f; }\n"
++"#elif GL_MODE==2\n"
++"float fpx_lin(float v){ float p=pow(clamp01(v),1.0f/78.84375f); return pow(fmax(p-0.8359375f,0.0f)/(18.8515625f-18.6875f*p),1.0f/0.1593017578125f); }\n"
++"float fpx_enc(float v){ float p=pow(clamp01(v),0.1593017578125f); return pow((0.8359375f+18.8515625f*p)/(1.0f+18.6875f*p),78.84375f); }\n"
++"#endif\n"
++"#if GL_MODE\n"
++"float3 fpx_l3(float3 v){ return (float3)(fpx_lin(v.x),fpx_lin(v.y),fpx_lin(v.z)); }\n"
++"float3 fpx_e3(float3 v){ return (float3)(fpx_enc(v.x),fpx_enc(v.y),fpx_enc(v.z)); }\n"
++// Weight 0 or 1 passes the encoded pixel through unchanged (no transfer round trip).
++"float3 fpx_mix3(float3 b,float3 o,float w){ return w<=0.0f?b:(w>=1.0f?o:fpx_e3(fpx_l3(o)*w+fpx_l3(b)*(1.0f-w))); }\n"
++"#endif\n"
+ // P13 OLD-FILM/DISTORT determinism helper: a pure INTEGER hash of two coords (no time/frame seed,
+ // no real RNG) so the same input frame ALWAYS produces the same noise — identity/regression gates
+ // stay stable. 'kx'/'ky' select an independent stream (vary the salt for a 2nd/3rd value). Returns
+@@ -61,6 +98,12 @@ static const char* KSRC =
  "  uint hsh=(uint)(xx+kx)*73856093u ^ (uint)(yy+ky)*19349663u; hsh^=hsh>>13; hsh*=2654435761u;\n"
  "  return (float)(hsh>>8)*(1.0f/16777216.0f);\n"
  "}\n"
@@ -1676,7 +2264,7 @@ index 0705636..e1957b2 100644
  // u8 -> f32 [0,1]
  "__kernel void k_unpack(__global const uchar* s,__global float* d){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
-@@ -72,10 +88,30 @@ static const char* KSRC =
+@@ -72,10 +115,34 @@ static const char* KSRC =
  "  d[i+0]=(uchar)(clamp01(s[i+0])*255.0f+0.5f); d[i+1]=(uchar)(clamp01(s[i+1])*255.0f+0.5f);\n"
  "  d[i+2]=(uchar)(clamp01(s[i+2])*255.0f+0.5f); d[i+3]=(uchar)(clamp01(s[i+3])*255.0f+0.5f);\n"
  "}\n"
@@ -1696,6 +2284,10 @@ index 0705636..e1957b2 100644
  "}\n"
 +"float4 fpx_group_weight(float4 b,float4 o,float w){\n"
 +"  float ba=clamp01(b.w)*(1.0f-w),oa=clamp01(o.w)*w,a=ba+oa;\n"
++"#if GL_MODE\n"
++"  if(w<=0.0f||w>=1.0f) return a>0.0f?(float4)(w<=0.0f?b.xyz:o.xyz,a):(float4)(0.0f);\n"
++"  return a>0.0f ? (float4)(fpx_e3((fpx_l3(b.xyz)*ba+fpx_l3(o.xyz)*oa)/a),a) : (float4)(0.0f);\n"
++"#endif\n"
 +"  return a>0.0f ? (float4)((b.xyz*ba+o.xyz*oa)/a,a) : (float4)(0.0f);\n"
 +"}\n"
 +"__kernel void k_fit_f32(__global const float* s,__global float* d,int sw,int sh,int fw,int fh,int left,int top,int opaque){\n"
@@ -1707,13 +2299,20 @@ index 0705636..e1957b2 100644
  // scope: RGB histogram — 3x256 int bins (R:0..255, G:256..511, B:512..767)
  "__kernel void k_hist_clear(__global int* h){ int i=get_global_id(0); if(i<768) h[i]=0; }\n"
  "__kernel void k_hist(__global const float* s,__global volatile int* h){\n"
-@@ -141,8 +177,13 @@ static const char* KSRC =
+@@ -141,8 +208,20 @@ static const char* KSRC =
  "}\n"
  "__kernel void k_parade_clear(__global int* p){ int i=get_global_id(0); if(i<3*65536) p[i]=0; }\n"
  // composite alpha-over: dst = over*aeff + base*(1-aeff), aeff=over.a*op ; alpha from base
 -"__kernel void k_composite(__global const float* base,__global const float* over,__global float* dst,float op){\n"
 +"__kernel void k_composite(__global const float* base,__global const float* over,__global float* dst,float op,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
++"#if GL_MODE\n"
++"  { float4 b=vload4(0,base+i),o=vload4(0,over+i);\n"
++"    if(compound){ float a=clamp01(o.w*op),ba=clamp01(b.w),outa=a+ba*(1.0f-a);\n"
++"      float3 rgb=outa>0.0f?fpx_e3((fpx_l3(o.xyz)*a+fpx_l3(b.xyz)*ba*(1.0f-a))/outa):(float3)(0.0f);\n"
++"      vstore4((float4)(rgb,outa),0,dst+i); return; }\n"
++"    vstore4((float4)(fpx_mix3(b.xyz,o.xyz,o.w*op),b.w),0,dst+i); return; }\n"
++"#endif\n"
 +"  if(compound){\n"
 +"    float4 b=vload4(0,base+i),o=vload4(0,over+i);float a=clamp01(o.w*op),ba=clamp01(b.w),outa=a+ba*(1.0f-a);\n"
 +"    float3 rgb=outa>0.0f?(o.xyz*a+b.xyz*ba*(1.0f-a))/outa:(float3)(0.0f);\n"
@@ -1722,7 +2321,7 @@ index 0705636..e1957b2 100644
  "  float a=over[i+3]*op, inv=1.0f-a;\n"
  "  dst[i+0]=over[i+0]*a+base[i+0]*inv; dst[i+1]=over[i+1]*a+base[i+1]*inv; dst[i+2]=over[i+2]*a+base[i+2]*inv; dst[i+3]=base[i+3];\n"
  "}\n"
-@@ -165,6 +206,31 @@ static const char* KSRC =
+@@ -165,6 +244,36 @@ static const char* KSRC =
  "  if(m==11) return o>=1.0f ? 1.0f : fmin(1.0f,b/(1.0f-o)); // Colour dodge\n"
  "  return o;                                              // 0 = Normal\n"
  "}\n"
@@ -1731,6 +2330,11 @@ index 0705636..e1957b2 100644
 +// weighting. Incoming sampling is transformed; the lower sampling never is.
 +"float4 fpx_side_over(float4 b,float4 o,int mode){\n"
 +"  float a=clamp01(o.w),ba=clamp01(b.w),ao=a+ba*(1.0f-a);\n"
++"#if GL_MODE\n"
++"  { float3 lb=fpx_l3(b.xyz),lo=fpx_l3(o.xyz);\n"
++"    float3 lbl=(float3)(fpx_blend(lb.x,lo.x,mode),fpx_blend(lb.y,lo.y,mode),fpx_blend(lb.z,lo.z,mode));\n"
++"    return ao>0.0f?(float4)(fpx_e3((a*((1.0f-ba)*lo+ba*lbl)+ba*(1.0f-a)*lb)/ao),ao):(float4)(0.0f); }\n"
++"#endif\n"
 +"  float3 blend=(float3)(fpx_blend(b.x,o.x,mode),fpx_blend(b.y,o.y,mode),fpx_blend(b.z,o.z,mode));\n"
 +"  return ao>0.0f?(float4)((a*((1.0f-ba)*o.xyz+ba*blend)+ba*(1.0f-a)*b.xyz)/ao,ao):(float4)(0.0f);\n"
 +"}\n"
@@ -1754,7 +2358,7 @@ index 0705636..e1957b2 100644
  // picture-in-picture: shrink whole over into normalized rect [px,py,pw,ph]. The composite weight is
  // over.a * op, so a pixel whose OVER ALPHA was zeroed (e.g. by k_chroma keying out the green screen)
  // contributes nothing and the base (track1) shows through — this is what makes the chroma key visible
-@@ -172,12 +238,25 @@ static const char* KSRC =
+@@ -172,12 +281,38 @@ static const char* KSRC =
  // P31: the over RGB is first combined with the base through fpx_blend(base,over,blend) per channel,
  // THEN the standard alpha-over runs on that blended colour. blend==0 (Normal) => fpx_blend returns the
  // over colour unchanged => this is BYTE-IDENTICAL to the pre-P31 composite. Blend 1..11 alter it.
@@ -1772,6 +2376,19 @@ index 0705636..e1957b2 100644
  "  if(pw>0.0f && ph>0.0f && fx>=px && fx<px+pw && fy>=py && fy<py+ph){\n"
  "    int sx=(int)((fx-px)/pw*(float)VW), sy=(int)((fy-py)/ph*(float)VH);\n"
  "    if(sx<0)sx=0; if(sx>VW-1)sx=VW-1; if(sy<0)sy=0; if(sy>VH-1)sy=VH-1; int si=IDX(sx,sy);\n"
++"#if GL_MODE\n"
++"    { float4 b=vload4(0,base+i),o=vload4(0,over+si);\n"
++"      if(compound){ float a=clamp01(o.w*op),ba=clamp01(b.w),outa=a+ba*(1.0f-a);\n"
++"        float3 lb=fpx_l3(b.xyz),lo=fpx_l3(o.xyz);\n"
++"        float3 blended=(float3)(fpx_blend(lb.x,lo.x,blend),fpx_blend(lb.y,lo.y,blend),fpx_blend(lb.z,lo.z,blend));\n"
++"        float3 rgb=outa>0.0f?fpx_e3((a*((1.0f-ba)*lo+ba*blended)+ba*(1.0f-a)*lb)/outa):(float3)(0.0f);\n"
++"        vstore4((float4)(rgb,outa),0,dst+i); return; }\n"
++"      float a=o.w*op;\n"
++"      if(blend==0){ vstore4((float4)(fpx_mix3(b.xyz,o.xyz,a),b.w),0,dst+i); return; }\n"
++"      float3 lb=fpx_l3(b.xyz),lo=fpx_l3(o.xyz);\n"
++"      float3 c=(float3)(fpx_blend(lb.x,lo.x,blend),fpx_blend(lb.y,lo.y,blend),fpx_blend(lb.z,lo.z,blend));\n"
++"      vstore4((float4)(fpx_e3(c*a+lb*(1.0f-a)),b.w),0,dst+i); return; }\n"
++"#endif\n"
 +"    if(compound){\n"
 +"      float4 b=vload4(0,base+i),o=vload4(0,over+si);float a=clamp01(o.w*op),ba=clamp01(b.w),outa=a+ba*(1.0f-a);\n"
 +"      float3 blended=(float3)(fpx_blend(b.x,o.x,blend),fpx_blend(b.y,o.y,blend),fpx_blend(b.z,o.z,blend));\n"
@@ -1781,42 +2398,62 @@ index 0705636..e1957b2 100644
  "    float a=over[si+3]*op, inv=1.0f-a;\n"
  "    float cr=fpx_blend(base[i+0],over[si+0],blend), cg=fpx_blend(base[i+1],over[si+1],blend), cb=fpx_blend(base[i+2],over[si+2],blend);\n"
  "    dst[i+0]=cr*a+base[i+0]*inv; dst[i+1]=cg*a+base[i+1]*inv; dst[i+2]=cb*a+base[i+2]*inv; dst[i+3]=base[i+3];\n"
-@@ -265,71 +344,77 @@ static const char* KSRC =
+@@ -265,71 +400,101 @@ static const char* KSRC =
  "  d[i+0]=clamp01(rr*sl+noise); d[i+1]=clamp01(gg*sl+noise); d[i+2]=clamp01(bb*sl+noise); d[i+3]=s[i+3];\n"
  "}\n"
  // ---- transitions (t in [0,1]; alpha from base) ----
 -"__kernel void k_crossfade(__global const float* base,__global const float* over,__global float* dst,float t){\n"
 +"__kernel void k_crossfade(__global const float* base,__global const float* over,__global float* dst,float t,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y); float w=t,inv=1.0f-w;\n"
++"#if GL_MODE\n"
++"  vstore4((float4)(fpx_mix3(vload4(0,base+i).xyz,vload4(0,over+i).xyz,w),base[i+3]),0,dst+i);\n"
++"#else\n"
  "  dst[i+0]=over[i+0]*w+base[i+0]*inv; dst[i+1]=over[i+1]*w+base[i+1]*inv; dst[i+2]=over[i+2]*w+base[i+2]*inv; dst[i+3]=base[i+3];\n"
++"#endif\n"
 +"  if(compound)vstore4(fpx_group_weight(vload4(0,base+i),vload4(0,over+i),w),0,dst+i);\n"
  "}\n"
 -"__kernel void k_wipe_lr(__global const float* base,__global const float* over,__global float* dst,float t){\n"
 +"__kernel void k_wipe_lr(__global const float* base,__global const float* over,__global float* dst,float t,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float edge=t*(float)VW; float w=(edge-(float)x)/36.0f+0.5f; if(w<0.0f)w=0.0f; if(w>1.0f)w=1.0f; float inv=1.0f-w;\n"
++"#if GL_MODE\n"
++"  vstore4((float4)(fpx_mix3(vload4(0,base+i).xyz,vload4(0,over+i).xyz,w),base[i+3]),0,dst+i);\n"
++"#else\n"
  "  dst[i+0]=over[i+0]*w+base[i+0]*inv; dst[i+1]=over[i+1]*w+base[i+1]*inv; dst[i+2]=over[i+2]*w+base[i+2]*inv; dst[i+3]=base[i+3];\n"
++"#endif\n"
 +"  if(compound)vstore4(fpx_group_weight(vload4(0,base+i),vload4(0,over+i),w),0,dst+i);\n"
  "}\n"
 -"__kernel void k_wipe_rl(__global const float* base,__global const float* over,__global float* dst,float t){\n"
 +"__kernel void k_wipe_rl(__global const float* base,__global const float* over,__global float* dst,float t,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float edge=t*(float)VW; float xr=(float)(VW-1)-(float)x; float w=(edge-xr)/36.0f+0.5f; if(w<0.0f)w=0.0f; if(w>1.0f)w=1.0f; float inv=1.0f-w;\n"
++"#if GL_MODE\n"
++"  vstore4((float4)(fpx_mix3(vload4(0,base+i).xyz,vload4(0,over+i).xyz,w),base[i+3]),0,dst+i);\n"
++"#else\n"
  "  dst[i+0]=over[i+0]*w+base[i+0]*inv; dst[i+1]=over[i+1]*w+base[i+1]*inv; dst[i+2]=over[i+2]*w+base[i+2]*inv; dst[i+3]=base[i+3];\n"
++"#endif\n"
 +"  if(compound)vstore4(fpx_group_weight(vload4(0,base+i),vload4(0,over+i),w),0,dst+i);\n"
  "}\n"
 -"__kernel void k_wipe_up(__global const float* base,__global const float* over,__global float* dst,float t){\n"
 +"__kernel void k_wipe_up(__global const float* base,__global const float* over,__global float* dst,float t,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float edge=t*(float)VH; float yr=(float)(VH-1)-(float)y; float w=(edge-yr)/36.0f+0.5f; if(w<0.0f)w=0.0f; if(w>1.0f)w=1.0f; float inv=1.0f-w;\n"
++"#if GL_MODE\n"
++"  vstore4((float4)(fpx_mix3(vload4(0,base+i).xyz,vload4(0,over+i).xyz,w),base[i+3]),0,dst+i);\n"
++"#else\n"
  "  dst[i+0]=over[i+0]*w+base[i+0]*inv; dst[i+1]=over[i+1]*w+base[i+1]*inv; dst[i+2]=over[i+2]*w+base[i+2]*inv; dst[i+3]=base[i+3];\n"
++"#endif\n"
 +"  if(compound)vstore4(fpx_group_weight(vload4(0,base+i),vload4(0,over+i),w),0,dst+i);\n"
  "}\n"
 -"__kernel void k_wipe_down(__global const float* base,__global const float* over,__global float* dst,float t){\n"
 +"__kernel void k_wipe_down(__global const float* base,__global const float* over,__global float* dst,float t,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float edge=t*(float)VH; float w=(edge-(float)y)/36.0f+0.5f; if(w<0.0f)w=0.0f; if(w>1.0f)w=1.0f; float inv=1.0f-w;\n"
++"#if GL_MODE\n"
++"  vstore4((float4)(fpx_mix3(vload4(0,base+i).xyz,vload4(0,over+i).xyz,w),base[i+3]),0,dst+i);\n"
++"#else\n"
  "  dst[i+0]=over[i+0]*w+base[i+0]*inv; dst[i+1]=over[i+1]*w+base[i+1]*inv; dst[i+2]=over[i+2]*w+base[i+2]*inv; dst[i+3]=base[i+3];\n"
++"#endif\n"
 +"  if(compound)vstore4(fpx_group_weight(vload4(0,base+i),vload4(0,over+i),w),0,dst+i);\n"
  "}\n"
 -"__kernel void k_slide_lr(__global const float* base,__global const float* over,__global float* dst,float t){\n"
@@ -1847,7 +2484,11 @@ index 0705636..e1957b2 100644
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float p=power; if(p<1.0f)p=1.0f; float br=base[i+0],bg=base[i+1],bb=base[i+2];\n"
  "  float luma=br*0.299f+bg*0.587f+bb*0.114f; float w=(t*(1.0f+1.0f/p)-luma)*p; if(w<0.0f)w=0.0f; if(w>1.0f)w=1.0f; float inv=1.0f-w;\n"
++"#if GL_MODE\n"
++"  vstore4((float4)(fpx_mix3((float3)(br,bg,bb),vload4(0,over+i).xyz,w),base[i+3]),0,dst+i);\n"
++"#else\n"
  "  dst[i+0]=over[i+0]*w+br*inv; dst[i+1]=over[i+1]*w+bg*inv; dst[i+2]=over[i+2]*w+bb*inv; dst[i+3]=base[i+3];\n"
++"#endif\n"
 +"  if(compound)vstore4(fpx_group_weight(vload4(0,base+i),vload4(0,over+i),w),0,dst+i);\n"
  "}\n"
  // P36 luma-wipe transitions (kind 8/9/10). t in [0,1]; alpha from base. 'nx'/'ny'/'r'/'ang'/'a'/'in' not reserved.
@@ -1879,7 +2520,7 @@ index 0705636..e1957b2 100644
  "}\n"
  // ---- P2 color/transform effects (Shotcut-parity) ----
  // 3-way color wheels: per channel out = clamp01( pow( clamp01(in*gain + lift), 1/gamma ) ). Identity
-@@ -420,7 +505,7 @@ static const char* KSRC =
+@@ -420,7 +585,7 @@ static const char* KSRC =
  // into 'd'. Inverse map: for each dst pixel, undo the scale (divide) and rotation (rotate by -rot),
  // sample s. Out-of-bounds -> transparent black. Identity at rot=0, scale=1. Reads s, writes d (NEVER
  // the same buffer in place — caller passes a distinct source copy). 'rot_deg'/'scl' are NOT reserved.
@@ -1888,11 +2529,19 @@ index 0705636..e1957b2 100644
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int di=IDX(x,y);\n"
  "  float cx=(float)w*0.5f, cy=(float)h*0.5f;\n"
  "  float sf=(scl>1e-4f?scl:1e-4f);\n"
-@@ -435,36 +520,43 @@ static const char* KSRC =
+@@ -435,36 +600,69 @@ static const char* KSRC =
  "  int cy0=y0<0?0:(y0>h-1?h-1:y0), cy1=y1<0?0:(y1>h-1?h-1:y1);\n"
  "  int i00=IDX(cx0,cy0), i10=IDX(cx1,cy0), i01=IDX(cx0,cy1), i11=IDX(cx1,cy1);\n"
  "  float w00=(1.0f-fx)*(1.0f-fy), w10=fx*(1.0f-fy), w01=(1.0f-fx)*fy, w11=fx*fy;\n"
 -"  for(int c=0;c<4;c++){ d[di+c]=s[i00+c]*w00+s[i10+c]*w10+s[i01+c]*w01+s[i11+c]*w11; }\n"
++"#if GL_MODE\n"
++"  { float4 s00=vload4(0,s+i00),s10=vload4(0,s+i10),s01=vload4(0,s+i01),s11=vload4(0,s+i11);\n"
++"    float3 l00=fpx_l3(s00.xyz),l10=fpx_l3(s10.xyz),l01=fpx_l3(s01.xyz),l11=fpx_l3(s11.xyz);\n"
++"    float a=s00.w*w00+s10.w*w10+s01.w*w01+s11.w*w11;\n"
++"    if(compound){ float3 rgb=a>0.0f?(l00*s00.w*w00+l10*s10.w*w10+l01*s01.w*w01+l11*s11.w*w11)/a:(float3)(0.0f);\n"
++"      vstore4((float4)(fpx_e3(rgb),a),0,d+di); return; }\n"
++"    vstore4((float4)(fpx_e3(l00*w00+l10*w10+l01*w01+l11*w11),a),0,d+di); return; }\n"
++"#endif\n"
 +"  for(int c=0;c<4;c++){ d[di+c]=s[i00+c]*w00+s[i10+c]*w10+s[i01+c]*w01+s[i11+c]*w11; }\n""  if(compound){\n"
 +"    float a=s[i00+3]*w00+s[i10+3]*w10+s[i01+3]*w01+s[i11+3]*w11;\n"
 +"    for(int c=0;c<3;c++)d[di+c]=a>0.0f?(s[i00+c]*s[i00+3]*w00+s[i10+c]*s[i10+3]*w10+s[i01+c]*s[i01+3]*w01+s[i11+c]*s[i11+3]*w11)/a:0.0f;\n"
@@ -1915,9 +2564,18 @@ index 0705636..e1957b2 100644
  "    int xx=x+k; if(xx<0)xx=0; if(xx>VW-1)xx=VW-1; int si=IDX(xx,y);\n"
  "    float wgt=exp(-(float)(k*k)*inv2s2);\n"
 -"    acc0+=s[si+0]*wgt; acc1+=s[si+1]*wgt; acc2+=s[si+2]*wgt; wsum+=wgt;\n"
++"#if GL_MODE\n"
++"    float cov=compound?s[si+3]:1.0f; acc0+=fpx_lin(s[si+0])*cov*wgt; acc1+=fpx_lin(s[si+1])*cov*wgt; acc2+=fpx_lin(s[si+2])*cov*wgt; acca+=s[si+3]*wgt; wsum+=wgt;\n"
++"#else\n"
 +"    float cov=compound?s[si+3]:1.0f; acc0+=s[si+0]*cov*wgt; acc1+=s[si+1]*cov*wgt; acc2+=s[si+2]*cov*wgt; acca+=s[si+3]*wgt; wsum+=wgt;\n"
++"#endif\n"
  "  }\n"
 -"  float invw=1.0f/wsum; d[i+0]=acc0*invw; d[i+1]=acc1*invw; d[i+2]=acc2*invw; d[i+3]=s[i+3];\n"
++"#if GL_MODE\n"
++"  { float invw=1.0f/wsum; float3 rgb=(float3)(acc0*invw,acc1*invw,acc2*invw); float a=s[i+3];\n"
++"    if(compound){a=acca/wsum; rgb=acca>0?(float3)(acc0/acca,acc1/acca,acc2/acca):(float3)(0.0f);}\n"
++"    vstore4((float4)(fpx_e3(rgb),a),0,d+i); return; }\n"
++"#endif\n"
 +"  float invw=1.0f/wsum; d[i+0]=acc0*invw; d[i+1]=acc1*invw; d[i+2]=acc2*invw; d[i+3]=s[i+3];\n""  if(compound){float a=acca/wsum;d[i+0]=acca>0?acc0/acca:0;d[i+1]=acca>0?acc1/acca:0;d[i+2]=acca>0?acc2/acca:0;d[i+3]=a;}\n"
 +
  "}\n"
@@ -1933,15 +2591,24 @@ index 0705636..e1957b2 100644
  "    int yy=y+k; if(yy<0)yy=0; if(yy>VH-1)yy=VH-1; int si=IDX(x,yy);\n"
  "    float wgt=exp(-(float)(k*k)*inv2s2);\n"
 -"    acc0+=s[si+0]*wgt; acc1+=s[si+1]*wgt; acc2+=s[si+2]*wgt; wsum+=wgt;\n"
++"#if GL_MODE\n"
++"    float cov=compound?s[si+3]:1.0f; acc0+=fpx_lin(s[si+0])*cov*wgt; acc1+=fpx_lin(s[si+1])*cov*wgt; acc2+=fpx_lin(s[si+2])*cov*wgt; acca+=s[si+3]*wgt; wsum+=wgt;\n"
++"#else\n"
 +"    float cov=compound?s[si+3]:1.0f; acc0+=s[si+0]*cov*wgt; acc1+=s[si+1]*cov*wgt; acc2+=s[si+2]*cov*wgt; acca+=s[si+3]*wgt; wsum+=wgt;\n"
++"#endif\n"
  "  }\n"
 -"  float invw=1.0f/wsum; d[i+0]=acc0*invw; d[i+1]=acc1*invw; d[i+2]=acc2*invw; d[i+3]=s[i+3];\n"
++"#if GL_MODE\n"
++"  { float invw=1.0f/wsum; float3 rgb=(float3)(acc0*invw,acc1*invw,acc2*invw); float a=s[i+3];\n"
++"    if(compound){a=acca/wsum; rgb=acca>0?(float3)(acc0/acca,acc1/acca,acc2/acca):(float3)(0.0f);}\n"
++"    vstore4((float4)(fpx_e3(rgb),a),0,d+i); return; }\n"
++"#endif\n"
 +"  float invw=1.0f/wsum; d[i+0]=acc0*invw; d[i+1]=acc1*invw; d[i+2]=acc2*invw; d[i+3]=s[i+3];\n""  if(compound){float a=acca/wsum;d[i+0]=acca>0?acc0/acca:0;d[i+1]=acca>0?acc1/acca:0;d[i+2]=acca>0?acc2/acca:0;d[i+3]=a;}\n"
 +
  "}\n"
  // ---- P7 COLOR filters (Shotcut-parity). Both run on the composited OUTB AFTER the P6 filters (flip),
  // BEFORE the look, in place per-pixel (own pixel only), in the pinned order HSL -> LEVELS. Each is a
-@@ -882,7 +974,7 @@ static const char* KSRC =
+@@ -882,7 +1080,7 @@ static const char* KSRC =
  // (inside) to 0 (outside): m=1 for dist<=1-fw, m=0 for dist>=1, linear in between; 'inv' flips it.
  // RGB is scaled by m (alpha also scales in an upper-clip pass). VW/VH/IDX are existing macros;
  // none of the locals (nx/ny/dx/dy/dist/fw/m) are reserved OpenCL words.
@@ -1950,7 +2617,7 @@ index 0705636..e1957b2 100644
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float nx=((float)x+0.5f)/(float)VW, ny=((float)y+0.5f)/(float)VH;\n"
  "  float dx=(nx-cx)/fmax(rw,1e-4f), dy=(ny-cy)/fmax(rh,1e-4f);\n"
-@@ -891,7 +983,7 @@ static const char* KSRC =
+@@ -891,7 +1089,7 @@ static const char* KSRC =
  "  float m;\n"
  "  if(dist<=1.0f-fw) m=1.0f; else if(dist>=1.0f) m=0.0f; else m=(1.0f-dist)/fw;\n"
  "  if(inv) m=1.0f-m;\n"
@@ -1959,7 +2626,7 @@ index 0705636..e1957b2 100644
  "  if(cut_alpha) d[i+3]*=m;\n"
  "}\n"
  // ---- P38 DISTORTION FILTER BATCH (Shotcut-parity distort family). Three per-clip filters run on the
-@@ -965,14 +1057,14 @@ static const char* KSRC =
+@@ -965,14 +1163,17 @@ static const char* KSRC =
  "}\n"
  // FADE TO BLACK (P45): multiply RGB by the fade factor f (0=black, 1=full). f>=1 never reaches here
  // (caller skips), so a non-faded frame is byte-identical. Alpha untouched.
@@ -1967,6 +2634,9 @@ index 0705636..e1957b2 100644
 +"__kernel void k_fade(__global float* d,float f,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
 -"  d[i+0]*=f; d[i+1]*=f; d[i+2]*=f;\n"
++"#if GL_MODE\n"
++"  if(!compound){ vstore4((float4)(fpx_e3(fpx_l3(vload4(0,d+i).xyz)*f),d[i+3]),0,d+i); return; }\n"
++"#endif\n"
 +"  if(compound)d[i+3]*=f;else{d[i+0]*=f; d[i+1]*=f; d[i+2]*=f;}\n"
  "}\n";
  
@@ -1977,7 +2647,7 @@ index 0705636..e1957b2 100644
  static cl_kernel kHistClear,kHist;
  static cl_kernel kGridClear,kWaveAcc,kWaveImg,kVecAcc,kVecImg;
  static cl_kernel kParadeClear,kParadeAcc,kParadeImg;
-@@ -994,52 +1086,595 @@ static cl_kernel kSolarize; // P41 solarize (per-channel v>thr -> 1-v; in-place
+@@ -994,52 +1195,596 @@ static cl_kernel kSolarize; // P41 solarize (per-channel v>thr -> 1-v; in-place
  static cl_kernel kTemp; // P41 colour temperature (warm/cool R/B shift, green unchanged; in-place on OUTB)
  static cl_kernel kFade; // P45 video fade-to-black (multiply RGB by the per-frame fade factor; in-place on OUTB)
  static cl_kernel kChroma; // P4 chroma key (green-screen) on the OVER buffer
@@ -2551,6 +3221,7 @@ index 0705636..e1957b2 100644
 -  g_ctx = clCreateContext(NULL, 1, &g_dev, NULL, NULL, &e); if (e!=CL_SUCCESS) return -3;
 -  g_q = clCreateCommandQueue(g_ctx, g_dev, 0, &e); if (e!=CL_SUCCESS) return -4;
 -  g_prog = clCreateProgramWithSource(g_ctx, 1, &KSRC, NULL, &e); if (e!=CL_SUCCESS) return -5;
+-  char opt[64]; snprintf(opt, sizeof opt, "-DVW=%d -DVH=%d", GVW, GVH);
 +  if (!g_dev) {init_error=-2;goto fail;}
 +  char device_name[256] = {0};
 +  clGetDeviceInfo(g_dev, CL_DEVICE_NAME, sizeof(device_name)-1, device_name, NULL);
@@ -2559,7 +3230,8 @@ index 0705636..e1957b2 100644
 +  }
 +  if(!g_q){g_q = clCreateCommandQueue(g_ctx, g_dev, 0, &e); if (e!=CL_SUCCESS) {init_error=-4;goto fail;}}
 +  g_prog = clCreateProgramWithSource(g_ctx, 1, &KSRC, NULL, &e); if (e!=CL_SUCCESS) {init_error=-5;goto fail;}
-   char opt[64]; snprintf(opt, sizeof opt, "-DVW=%d -DVH=%d", GVW, GVH);
++  char opt[96]; snprintf(opt, sizeof opt, "-DVW=%d -DVH=%d -DGL_MODE=%d", GVW, GVH, fpx_linear_mode());
++  if (fpx_linear_mode()) fprintf(stderr, "[gcompose] linear-light compositing mode=%d\n", fpx_linear_mode());
    e = clBuildProgram(g_prog, 1, &g_dev, opt, NULL, NULL);
    if (e!=CL_SUCCESS){
      size_t ls=0; clGetProgramBuildInfo(g_prog, g_dev, CL_PROGRAM_BUILD_LOG, 0, NULL, &ls);
@@ -2594,7 +3266,7 @@ index 0705636..e1957b2 100644
    kBright=K("k_brightness"); kContrast=K("k_contrast"); kSat=K("k_saturation"); kLut=K("k_lut3d"); kVhs=K("k_vhs");
    kHistClear=K("k_hist_clear"); kHist=K("k_hist");
    kGridClear=K("k_grid_clear"); kWaveAcc=K("k_wave_acc"); kWaveImg=K("k_wave_img"); kVecAcc=K("k_vec_acc"); kVecImg=K("k_vec_img");
-@@ -1062,94 +1697,98 @@ int fpx_gpu_init(void){
+@@ -1062,94 +1807,98 @@ int fpx_gpu_init(void){
    kSolarize=K("k_solarize"); // P41 solarize
    kTemp=K("k_temp"); // P41 colour temperature
    kFade=K("k_fade"); // P45 video fade-to-black
@@ -2734,7 +3406,7 @@ index 0705636..e1957b2 100644
  }
  
  // upload an RGBA8 frame to slot (0=base,1=over,2=trans): staging u8 -> unpack -> float buf.
-@@ -1164,6 +1803,14 @@ int fpx_gpu_upload_u8(int slot, const unsigned char* rgba8){
+@@ -1164,24 +1913,64 @@ int fpx_gpu_upload_u8(int slot, const unsigned char* rgba8){
    clSetKernelArg(kUnpack,0,sizeof(cl_mem),&g_stage); clSetKernelArg(kUnpack,1,sizeof(cl_mem),&g_buf[slot]);
    return launch(kUnpack);
  }
@@ -2749,7 +3421,25 @@ index 0705636..e1957b2 100644
  int fpx_gpu_upload_f32(int slot, const float* f32){
    if(!g_ready||slot<0||slot>2||!f32) return -1; // CL_TRUE: transient host buffer (see fpx_gpu_upload_u8).
    return clEnqueueWriteBuffer(g_q,g_buf[slot],CL_TRUE,0,GN*sizeof(float),f32,0,NULL,NULL)==CL_SUCCESS?0:-2;
-@@ -1173,15 +1820,31 @@ int fpx_gpu_upload_lut(const float* lut, int nfloats){
+ }
++// Compound Stabilize (STABGROUP) reads a completed child group snapshot on the
++// host, warps it with the planned matrix and writes the result back through OUTB
++// so fpx_gpu_picture_store validates and stores it like every other pass.
++int fpx_gpu_picture_read(uint64_t epoch,uint64_t id,float* out,uint64_t capacity,int* width,int* height){
++  if(!g_ready||!epoch||epoch!=g_snapshot_epoch||!id||!out||!width||!height)return -1;
++  int at=snapshot_find(id);if(at<0)return -1;
++  FpxSnapshot*s=&g_snapshots[at];
++  if(s->bytes>capacity*sizeof(float))return -2;
++  if(clEnqueueReadBuffer(g_q,s->data,CL_TRUE,0,(size_t)s->bytes,out,0,NULL,NULL)!=CL_SUCCESS)return -3;
++  *width=s->width;*height=s->height;return 0;
++}
++int fpx_gpu_out_upload(const float* f32){
++  if(!g_ready||!f32)return -1;
++  if(clEnqueueWriteBuffer(g_q,g_buf[OUTB],CL_TRUE,0,GN*sizeof(float),f32,0,NULL,NULL)!=CL_SUCCESS)return -2;
++  g_final_is_look=0;return 0;
++}
+ int fpx_gpu_upload_lut(const float* lut, int nfloats){
+   if(!g_ready||!lut||nfloats<=0||nfloats>MAXLUTF) return -1; // CL_TRUE: transient host buffer.
    return clEnqueueWriteBuffer(g_q,g_lut,CL_TRUE,0,nfloats*sizeof(float),lut,0,NULL,NULL)==CL_SUCCESS?0:-2;
  }
  
@@ -2782,7 +3472,7 @@ index 0705636..e1957b2 100644
    launch(k);
  }
  // P2 TRANSFORM: rotate (degrees) + uniform scale the BASE frame (TRACK1 buffer) about its center,
-@@ -1199,6 +1862,7 @@ void fpx_gpu_transform(float rot_deg, float scale){
+@@ -1199,6 +1988,7 @@ void fpx_gpu_transform(float rot_deg, float scale){
    clSetKernelArg(kTransform,0,sizeof(cl_mem),&g_tmp); clSetKernelArg(kTransform,1,sizeof(cl_mem),&g_buf[TRACK1]);
    clSetKernelArg(kTransform,2,sizeof(float),&rot_deg); clSetKernelArg(kTransform,3,sizeof(float),&scale);
    clSetKernelArg(kTransform,4,sizeof(int),&w); clSetKernelArg(kTransform,5,sizeof(int),&h);
@@ -2790,7 +3480,7 @@ index 0705636..e1957b2 100644
    launch(kTransform);
  }
  // P4 CHROMA KEY: zero/soften the OVER buffer's ALPHA where the pixel matches the key colour, IN PLACE
-@@ -1220,11 +1884,14 @@ void fpx_gpu_chroma(float kr, float kg, float kb, float sim, float smooth, float
+@@ -1220,11 +2010,14 @@ void fpx_gpu_chroma(float kr, float kg, float kb, float sim, float smooth, float
  // P31: `blend` (0=Normal..7=Difference) selects the per-channel blend of the over RGB with the base
  // before the alpha-over (k_pip). blend==0 is byte-identical to the pre-P31 plain composite. The new
  // int arg is index 4, so px/py/pw/ph shift to 5/6/7/8.
@@ -2806,7 +3496,7 @@ index 0705636..e1957b2 100644
  }
  // mid = brightness(in); out = contrast(mid); out = saturation(out) in-place (skip if sat==1)
  void fpx_gpu_grade(float bright, float contrast, float sat){
-@@ -1266,8 +1933,8 @@ void fpx_gpu_lgg(float lr,float lg,float lb,float gar,float gag,float gab,float
+@@ -1266,8 +2059,8 @@ void fpx_gpu_lgg(float lr,float lg,float lb,float gar,float gag,float gab,float
  // lgg, BEFORE look. Horizontal pass OUTB->g_tmp, vertical pass g_tmp->OUTB.
  void fpx_gpu_blur(float sigma){
    if(!g_ready || sigma<=0.0f) return; // identity / no-op blur: leave OUTB untouched.
@@ -2817,7 +3507,7 @@ index 0705636..e1957b2 100644
  }
  // P5 CURVE: a 5-point master tone curve, IN PLACE on OUTB. The identity (0,.25,.5,.75,1) is skipped
  // so an un-curved clip is a true no-op. Runs AFTER blur, BEFORE look.
-@@ -1375,15 +2042,15 @@ void fpx_gpu_denoise(float strength){
+@@ -1375,15 +2168,15 @@ void fpx_gpu_denoise(float strength){
  // amt*g_tmp2). The blur ping-pongs g_tmp2->g_tmp->g_tmp2, so the final blurred bright pass lands back
  // in g_tmp2 (what k_glow_combine reads). g_tmp is only borrowed mid-sequence and is not relied on
  // after; OUTB is untouched until the combine. Runs after denoise, before rgb-shift.
@@ -2836,7 +3526,7 @@ index 0705636..e1957b2 100644
    // 3) combine: OUTB = clamp01(OUTB + amt*g_tmp2).
    clSetKernelArg(kGlowCombine,0,sizeof(cl_mem),&g_buf[OUTB]); clSetKernelArg(kGlowCombine,1,sizeof(cl_mem),&g_tmp2); clSetKernelArg(kGlowCombine,2,sizeof(float),&amt);
    launch(kGlowCombine);
-@@ -1504,6 +2171,7 @@ void fpx_gpu_lens(float k){
+@@ -1504,6 +2297,7 @@ void fpx_gpu_lens(float k){
  // P17 CROP (margins to black): all-zero margins skip. PER-PIXEL IN PLACE on OUTB (own pixel
  // only, no g_tmp copy — like threshold/hsl/levels). Runs after lens, before glitch.
  void fpx_gpu_crop_rect_alpha(float left,float top,float right,float bottom,int cut_alpha){
@@ -2844,7 +3534,7 @@ index 0705636..e1957b2 100644
    if(!g_ready || (left<=0.0f && top<=0.0f && right<=0.0f && bottom<=0.0f)) return;
    clSetKernelArg(kCrop,0,sizeof(cl_mem),&g_buf[OUTB]);
    clSetKernelArg(kCrop,1,sizeof(float),&left); clSetKernelArg(kCrop,2,sizeof(float),&top);
-@@ -1548,6 +2216,7 @@ void fpx_gpu_eq2rect(int enable, float yaw_deg, float pitch_deg, float fov_deg){
+@@ -1548,6 +2342,7 @@ void fpx_gpu_eq2rect(int enable, float yaw_deg, float pitch_deg, float fov_deg){
  // feather = soft-edge band width (normalized), inv (1/0) flips inside<->outside. Runs AFTER the P23
  // reframe, BEFORE the look. shape 1 = rectangle (Chebyshev distance), 2 = ellipse (euclidean radius).
  void fpx_gpu_mask_alpha(int shape,float cx,float cy,float rw,float rh,float feather,int inv,int cut_alpha){
@@ -2852,7 +3542,7 @@ index 0705636..e1957b2 100644
    if(!g_ready || shape==0) return;
    clSetKernelArg(kMask,0,sizeof(cl_mem),&g_buf[OUTB]);
    clSetKernelArg(kMask,1,sizeof(int),&shape);
-@@ -1555,6 +2224,7 @@ void fpx_gpu_mask_alpha(int shape,float cx,float cy,float rw,float rh,float feat
+@@ -1555,6 +2350,7 @@ void fpx_gpu_mask_alpha(int shape,float cx,float cy,float rw,float rh,float feat
    clSetKernelArg(kMask,4,sizeof(float),&rw); clSetKernelArg(kMask,5,sizeof(float),&rh);
    clSetKernelArg(kMask,6,sizeof(float),&feather); clSetKernelArg(kMask,7,sizeof(int),&inv);
    clSetKernelArg(kMask,8,sizeof(int),&cut_alpha);
@@ -2860,7 +3550,7 @@ index 0705636..e1957b2 100644
    launch(kMask);
  }
  void fpx_gpu_mask(int shape,float cx,float cy,float rw,float rh,float feather,int inv){
-@@ -1582,7 +2252,7 @@ void fpx_gpu_solarize(float thr){ if(thr<=0.0f) return; clSetKernelArg(kSolarize
+@@ -1582,7 +2378,7 @@ void fpx_gpu_solarize(float thr){ if(thr<=0.0f) return; clSetKernelArg(kSolarize
  // in place. t==0 -> no-op (skip) so the default result is byte-identical to pre-P41. Runs after solarize.
  void fpx_gpu_temp(float t){ if(t==0.0f) return; clSetKernelArg(kTemp,0,sizeof(cl_mem),&g_buf[OUTB]); clSetKernelArg(kTemp,1,sizeof(float),&t); launch(kTemp); }
  // P45 video fade-to-black: multiply OUTB rgb by f. f>=1 is a no-op (caller skips), so a non-faded frame is byte-identical.
@@ -2869,7 +3559,7 @@ index 0705636..e1957b2 100644
  // look: 0=none (final=out), 1=vhs, 2=lut3d -> final=look ; returns 1 if final is LOOK else 0
  int fpx_gpu_look(int kind, float amt, int lut_n){
    if(!g_ready) return 0;
-@@ -1593,15 +2263,49 @@ int fpx_gpu_look(int kind, float amt, int lut_n){
+@@ -1593,15 +2389,49 @@ int fpx_gpu_look(int kind, float amt, int lut_n){
  }
  // download final buffer (0=out,1=look) -> host f32 (blocking)
  void fpx_gpu_download_f32(int final_is_look, float* out){
@@ -2920,22 +3610,29 @@ index 0705636..e1957b2 100644
  void fpx_gpu_histogram(int final_is_look, int* out_hist){
    if(!g_ready||!out_hist) return; int b = final_is_look?LOOKB:OUTB;
 diff --git a/gcompose/src/ffi.rs b/gcompose/src/ffi.rs
-index 7bc6fbe..f71561d 100644
+index 7bc6fbe..5dcfd92 100644
 --- a/gcompose/src/ffi.rs
 +++ b/gcompose/src/ffi.rs
-@@ -7,6 +7,11 @@ use std::ffi::CString;
+@@ -7,7 +7,18 @@ use std::ffi::CString;
  use std::os::raw::{c_char, c_double, c_int, c_longlong, c_void};
  
  extern "C" {
++    fn fpx_enc_video_frame_u16(h: *mut c_void, rgba16: *const u16, in_w: c_int, in_h: c_int, ts_sec: c_double) -> c_int;
 +    fn fpx_au_source_origin(path:*const c_char,rate:*mut c_int,origin:*mut i64)->c_int;
 +    fn fpx_set_hdr(hdr: c_int);
 +    fn fpx_set_preview(enabled: c_int);
++    fn fpx_set_linear(on: c_int);
++    fn fpx_set_light_report(path: *const c_char);
++    fn fpx_set_mastering(master_display: *const c_char, max_cll: *const c_char) -> c_int;
 +    fn fpx_working_hdr() -> c_int;
 +    fn fpx_hdr_raster(input: *const u8, output: *mut f32, w: c_int, h: c_int) -> c_int;
      fn fpx_open(path: *const c_char) -> *mut c_void;
++    fn fpx_set_decode_threads(threads: c_int);
++    fn fpx_decoder_threaded(h: *mut c_void) -> c_int;
      fn fpx_decode_frame_letterbox(
          h: *mut c_void,
-@@ -15,17 +20,39 @@ extern "C" {
+         frame_index: c_int,
+@@ -15,17 +26,41 @@ extern "C" {
          ow: c_int,
          oh: c_int,
      ) -> c_int;
@@ -2971,12 +3668,14 @@ index 7bc6fbe..f71561d 100644
      // base before the alpha-over. blend==0 (Normal) is byte-identical to the pre-P31 plain composite.
 +    fn fpx_gpu_upper_transition(kind:c_int,t:f32,param:f32,om:c_int,im:c_int)->c_int;
 +    fn fpx_gpu_upper_download(out:*mut f32)->c_int;
++    fn fpx_gpu_picture_read(epoch:u64,id:u64,out:*mut f32,capacity:u64,width:*mut c_int,height:*mut c_int)->c_int;
++    fn fpx_gpu_out_upload(rgba:*const f32)->c_int;
      fn fpx_gpu_pip(op: f32, blend: c_int, px: f32, py: f32, pw: f32, ph: f32);
 +    fn fpx_gpu_set_pip_rotation(degrees: f32);
      fn fpx_gpu_grade(bright: f32, contrast: f32, sat: f32);
      // Per-clip grade (Triad-B P1): grades the PiP-composite buffer (INB) IN PLACE before the program
      // grade, so a later fpx_gpu_grade stacks on top (documented "per-clip first, then program" order).
-@@ -238,6 +265,7 @@ extern "C" {
+@@ -238,6 +273,7 @@ extern "C" {
      // success, negative on a bad arg / CL write failure.
      fn fpx_gpu_upload_lut(lut: *const f32, nfloats: c_int) -> c_int;
      fn fpx_gpu_download_u8(final_is_look: c_int, out: *mut u8);
@@ -2984,7 +3683,7 @@ index 7bc6fbe..f71561d 100644
      fn fpx_gpu_download_f32(final_is_look: c_int, out: *mut f32);
      fn fpx_gpu_finish();
  
-@@ -301,24 +329,11 @@ extern "C" {
+@@ -301,24 +337,11 @@ extern "C" {
      fn fpx_enc_finish(h: *mut c_void) -> c_int;
      fn fpx_enc_close(h: *mut c_void);
  
@@ -3014,7 +3713,7 @@ index 7bc6fbe..f71561d 100644
  
      // Audio / asset shims (fpx_aread.c).
      //   fpx_audio_envelope: whole-track peak envelope into out[nbuckets] (0..1).
-@@ -339,9 +354,20 @@ extern "C" {
+@@ -339,9 +362,20 @@ extern "C" {
      ) -> c_int;
  }
  
@@ -3038,7 +3737,7 @@ index 7bc6fbe..f71561d 100644
  
  /// Scope-image dimensions (fpx_gpu.c renders waveform/vectorscope as a fixed SVW×SVH RGBA8 image,
  /// and the histogram is rendered into the same size here). Matches the C shim's hard-coded 256×256
-@@ -363,7 +389,52 @@ pub struct Gpu {
+@@ -363,7 +397,68 @@ pub struct Gpu {
      _priv: (),
  }
  
@@ -3069,6 +3768,22 @@ index 7bc6fbe..f71561d 100644
 +        let rc=unsafe{fpx_gpu_upload_f32(slot,samples.as_ptr())};
 +        if rc!=0{eprintln!("[GA_VIDEO_TRANSITION_TRANSFER] Upper raster upload failed ({rc})");}rc==0
 +    }
++    pub fn picture_read(&self,epoch:u64,id:u64)->Option<(Vec<f32>,usize,usize)> {
++        let count=width()*height()*4;
++        let mut samples=Vec::new();
++        if samples.try_reserve_exact(count).is_err(){eprintln!("[GA_VIDEO_NESTED_CAPACITY] Snapshot read allocation failed");return None;}
++        samples.resize(count,0.0);
++        let (mut w,mut h)=(0 as c_int,0 as c_int);
++        let rc=unsafe{fpx_gpu_picture_read(epoch,id,samples.as_mut_ptr(),count as u64,&mut w,&mut h)};
++        if rc!=0{eprintln!("[GA_VIDEO_SNAPSHOT_REFERENCE] Snapshot read refused ({rc})");return None;}
++        samples.truncate((w as usize)*(h as usize)*4);
++        Some((samples,w as usize,h as usize))
++    }
++    pub fn out_upload(&self,samples:&[f32])->bool {
++        if samples.len()!=width()*height()*4{eprintln!("[GA_VIDEO_NESTED_PROTOCOL] Output picture size differs from canvas");return false;}
++        let rc=unsafe{fpx_gpu_out_upload(samples.as_ptr())};
++        if rc!=0{eprintln!("[GA_VIDEO_NESTED_CAPACITY] Output picture upload failed ({rc})");}rc==0
++    }
 +    pub fn upper_download(&self)->Option<Vec<f32>> {
 +        let count=width()*height()*4;
 +        let mut samples=Vec::new();
@@ -3091,7 +3806,7 @@ index 7bc6fbe..f71561d 100644
      /// Initialize OpenCL + compile kernels. Returns None if no usable device / build fails.
      pub fn init() -> Option<Gpu> {
          eprintln!("[gpu] init...");
-@@ -412,8 +483,8 @@ impl Gpu {
+@@ -412,8 +507,8 @@ impl Gpu {
      /// void), so `--serve` fails fast + clean BEFORE printing "serve ready" rather than serving a
      /// broken worker whose first real PREVIEW/ENC would produce garbage.
      ///
@@ -3102,7 +3817,7 @@ index 7bc6fbe..f71561d 100644
      /// exact and the check was a tautology that could never fail. The real signal is the pixel
      /// VALUES: we pre-fill the output with a sentinel that the upload value can't produce, upload a
      /// mid-gray (0x7F) frame, run an identity grade, and require the download to have (a) overwritten
-@@ -429,13 +500,13 @@ impl Gpu {
+@@ -429,13 +524,13 @@ impl Gpu {
          const SENTINEL: u8 = 0xAB; // pre-fill the download buffer with a value upload can't produce
  
          // Upload a uniform mid-gray frame into slot 0; op=0 disables PiP so slot 1 isn't required.
@@ -3118,7 +3833,7 @@ index 7bc6fbe..f71561d 100644
          unsafe {
              fpx_gpu_track1(-1, 0.0, 4.0); // no transition: copy base (slot 0)
              fpx_gpu_pip(0.0, 0, 0.0, 0.0, 1.0, 1.0); // op=0: no overlay (blend=0 Normal)
-@@ -445,11 +516,11 @@ impl Gpu {
+@@ -445,11 +540,11 @@ impl Gpu {
              fpx_gpu_finish();
          }
  
@@ -3132,7 +3847,7 @@ index 7bc6fbe..f71561d 100644
              );
              return false;
          }
-@@ -509,12 +580,26 @@ impl Gpu {
+@@ -509,12 +604,26 @@ impl Gpu {
          true
      }
  
@@ -3161,7 +3876,7 @@ index 7bc6fbe..f71561d 100644
      /// Run the FIRST stage of the on-device pipeline directly (the transition / track-1 blend).
      ///
      /// `tt` = transition kind: -1 = none (copy slot-0 base into the track-1 buffer, today's
-@@ -552,7 +637,7 @@ impl Gpu {
+@@ -552,7 +661,7 @@ impl Gpu {
      }
  
      /// Run the on-device pipeline (no transition → PiP composite of slot1 over slot0 → grade →
@@ -3170,7 +3885,7 @@ index 7bc6fbe..f71561d 100644
      ///
      /// `look_kind` selects the look (0=none, 1=VHS, 2=LUT3D), `look_amt` is the mix, and `lut_n` is
      /// the uploaded LUT's grid size N (only read by the kernel when `look_kind==2`; pass 0 otherwise).
-@@ -573,7 +658,7 @@ impl Gpu {
+@@ -573,7 +682,7 @@ impl Gpu {
          look_amt: f32,
          lut_n: i32,
      ) -> (Vec<u8>, bool) {
@@ -3179,7 +3894,7 @@ index 7bc6fbe..f71561d 100644
          let fin = unsafe {
              fpx_gpu_track1(-1, 0.0, 4.0); // no transition: copy base (slot 0)
              fpx_gpu_pip(op, 0, px, py, pw, ph); // composite slot 1 over, into the PiP rect (blend=0 Normal)
-@@ -586,275 +671,10 @@ impl Gpu {
+@@ -586,275 +695,10 @@ impl Gpu {
          (out, fin != 0)
      }
  
@@ -3457,7 +4172,7 @@ index 7bc6fbe..f71561d 100644
          &self,
          tt: i32,
          trans_prog: f32,
-@@ -1030,8 +850,7 @@ impl Gpu {
+@@ -1030,8 +874,7 @@ impl Gpu {
          // P45 VIDEO FADE: per-frame brightness factor in [0,1] (1.0 = no fade). Applied LAST on OUTB.
          fade: f32,
          spatial_alpha: i32,
@@ -3467,7 +4182,7 @@ index 7bc6fbe..f71561d 100644
          let fin = unsafe {
              fpx_gpu_track1(tt as c_int, trans_prog, trans_param); // transition (or -1 copy base)
              fpx_gpu_transform(rot, scale); // P2: rotate+scale the BASE frame (TRACK1), before pip
-@@ -1101,11 +920,34 @@ impl Gpu {
+@@ -1101,11 +944,41 @@ impl Gpu {
              // P45 video fade-to-black — the LAST OUTB op, so the whole composed frame fades. f>=1 = skip.
              fpx_gpu_fade(fade);
              let fin = fpx_gpu_look(look_kind as c_int, look_amt, lut_n as c_int);
@@ -3477,6 +4192,13 @@ index 7bc6fbe..f71561d 100644
          };
 -        (out, fin != 0)
 +        fin != 0
++    }
++
++    /// download_f32 into a reused buffer; every element is overwritten by the download.
++    pub fn download_f32_into(&self, final_is_look: bool, out: &mut Vec<f32>) {
++        let n = width() * height() * 4;
++        if out.len() != n { out.clear(); out.resize(n, 0f32); }
++        unsafe { fpx_gpu_download_f32(final_is_look as c_int, out.as_mut_ptr()); }
 +    }
 +
 +    pub fn download_f32(&self, final_is_look: bool) -> Vec<f32> {
@@ -3505,7 +4227,7 @@ index 7bc6fbe..f71561d 100644
      }
  
      /// Same pipeline as `compose`, but downloads the result as RGBA **f32** in [0,1] — the
-@@ -1129,7 +971,7 @@ impl Gpu {
+@@ -1129,7 +1002,7 @@ impl Gpu {
          look_amt: f32,
          lut_n: i32,
      ) -> (Vec<f32>, bool) {
@@ -3514,7 +4236,55 @@ index 7bc6fbe..f71561d 100644
          let fin = unsafe {
              fpx_gpu_track1(-1, 0.0, 4.0); // no transition: copy base (slot 0)
              fpx_gpu_pip(op, 0, px, py, pw, ph); // composite slot 1 over, into the PiP rect (blend=0 Normal)
-@@ -1431,9 +1273,11 @@ pub fn decode_audio_range(
+@@ -1316,6 +1189,13 @@ impl Encoder {
+         unsafe { fpx_enc_start(self.h) >= 0 }
+     }
+ 
++    /// Encode one RGBA64LE frame already converted from f32 by `rgba16_from_f32` (the same
++    /// value fpx_enc_video_frame_f32 computes). true=ok.
++    pub fn video_frame_u16(&mut self, rgba16: &[u16], ts_sec: f64) -> bool {
++        debug_assert_eq!(rgba16.len(), self.in_w * self.in_h * 4);
++        unsafe { fpx_enc_video_frame_u16(self.h, rgba16.as_ptr(), self.in_w as c_int, self.in_h as c_int, ts_sec as c_double) >= 0 }
++    }
++
+     /// Encode one RGBA f32 [0,1] frame (`in_w*in_h*4` floats) at timestamp `ts_sec`. true=ok.
+     pub fn video_frame(&mut self, rgba_f32: &[f32], ts_sec: f64) -> bool {
+         debug_assert_eq!(rgba_f32.len(), self.in_w * self.in_h * 4);
+@@ -1351,6 +1231,33 @@ impl Encoder {
+     }
+ }
+ 
++/// Decoder threads for decoders opened from now on; 0/1 = single-threaded (the default).
++pub fn set_decode_threads(threads: usize) { unsafe { fpx_set_decode_threads(threads.min(64) as c_int) } }
++
++/// f32 [0,1] -> RGBA64LE exactly as fpx_enc_video_frame_f32 does it (v = x*65535+0.5, clamped,
++/// truncated), split across `threads` scoped threads. Every element is independent.
++pub fn rgba16_from_f32(input: &[f32], out: &mut Vec<u16>, threads: usize) {
++    if out.len() != input.len() { out.clear(); out.resize(input.len(), 0); }
++    let chunk = (input.len() + threads.max(1) - 1) / threads.max(1);
++    let chunk = (chunk + 3) / 4 * 4;
++    std::thread::scope(|scope| {
++        for (src, dst) in input.chunks(chunk.max(4)).zip(out.chunks_mut(chunk.max(4))) {
++            scope.spawn(move || {
++                for (d, &x) in dst.iter_mut().zip(src) {
++                    let mut v = x * 65535.0f32 + 0.5f32;
++                    if v < 0.0f32 { v = 0.0f32; }
++                    if v > 65535.0f32 { v = 65535.0f32; }
++                    *d = v as u16;
++                }
++            });
++        }
++    });
++}
++
++// The encoder owns plain FFmpeg contexts used by one thread at a time (EncPipe moves it into
++// its encoding thread and back); nothing in it is tied to the creating thread.
++unsafe impl Send for Encoder {}
++
+ impl Drop for Encoder {
+     fn drop(&mut self) {
+         unsafe { fpx_enc_close(self.h) };
+@@ -1431,9 +1338,11 @@ pub fn decode_audio_range(
      // `cap <= 0` guard or silently truncate the decoded audio. Callers already clamp (see
      // audio_feed's CAP_MAX), but clamp here too so this wrapper is sound for ANY caller. We shrink
      // the requested cap to the largest value the c_int can carry rather than over-allocating.
@@ -3528,7 +4298,7 @@ index 7bc6fbe..f71561d 100644
      let rc = unsafe {
          fpx_decode_audio_range(
              c.as_ptr(),
-@@ -1453,65 +1297,18 @@ pub fn decode_audio_range(
+@@ -1453,76 +1362,49 @@ pub fn decode_audio_range(
      Some(buf)
  }
  
@@ -3589,8 +4359,25 @@ index 7bc6fbe..f71561d 100644
  /// Holds a raw `*mut c_void` (the C decoder handle). `Decoder` is NOT `Hash`/`Eq` itself, but
  /// it is fine to store in a `HashMap<String, Decoder>` keyed by the media path — that is how the
  /// persistent serve loop caches one open handle per file and reuses it for repeated frames.
-+pub fn set_hdr(hdr: bool) { unsafe { fpx_set_hdr(hdr as c_int); } }
++/// 0 SDR, 1 HDR PQ, 2 HDR HLG (lane G: `--hdr --hlg`).
++pub fn set_hdr(mode: i32) { unsafe { fpx_set_hdr(mode as c_int); } }
 +pub fn set_preview(enabled: bool) { unsafe { fpx_set_preview(enabled as c_int); } }
++/// Lane G: linear-light compositing (`--linear`); the mode follows the SDR/HDR working space.
++pub fn set_linear(on: bool) { unsafe { fpx_set_linear(on as c_int); } }
++/// Lane G: file that receives the measured "MaxCLL MaxFALL frames" of an HDR export.
++pub fn set_light_report(path: &str) {
++    let c = CString::new(path).unwrap_or_default();
++    unsafe { fpx_set_light_report(c.as_ptr()); }
++}
++/// Lane G: SMPTE ST 2086 mastering display ("G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min)") and CTA-861.3
++/// content light level ("MaxCLL,MaxFALL") for HDR exports. false when a value is malformed.
++pub fn set_mastering(master_display: Option<&str>, max_cll: Option<&str>) -> bool {
++    let m = master_display.map(|v| CString::new(v).unwrap_or_default());
++    let c = max_cll.map(|v| CString::new(v).unwrap_or_default());
++    let mp = m.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
++    let cp = c.as_ref().map_or(std::ptr::null(), |v| v.as_ptr());
++    unsafe { fpx_set_mastering(mp, cp) == 0 }
++}
 +
  pub struct Decoder {
      h: *mut c_void,
@@ -3598,7 +4385,13 @@ index 7bc6fbe..f71561d 100644
  }
  
  impl Decoder {
-@@ -1522,7 +1319,7 @@ impl Decoder {
+     /// Open `path`. Returns None if the file can't be opened.
++    /// Opened while export decode threads were set (see set_decode_threads).
++    pub fn threaded(&self) -> bool { unsafe { fpx_decoder_threaded(self.h) != 0 } }
++
+     pub fn open(path: &str) -> Option<Decoder> {
+         let c = CString::new(path).ok()?;
+         let h = unsafe { fpx_open(c.as_ptr()) };
          if h.is_null() {
              None
          } else {
@@ -3607,7 +4400,7 @@ index 7bc6fbe..f71561d 100644
          }
      }
  
-@@ -1546,6 +1343,49 @@ impl Decoder {
+@@ -1546,6 +1428,62 @@ impl Decoder {
          }
      }
  
@@ -3634,6 +4427,19 @@ index 7bc6fbe..f71561d 100644
 +        Some(uploaded)
 +    }
 +
++    /// The fitted picture rectangle (left, top, width, height) that the letterbox decoders fill in a
++    /// w x h canvas: the integer/even rectangle of fpx_hi_blit, as decode_compound_view uses it.
++    pub fn fitted_rect(&self, w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
++        let sw = unsafe { fpx_width(self.h) } as usize;
++        let sh = unsafe { fpx_height(self.h) } as usize;
++        if sw == 0 || sh == 0 || w == 0 || h == 0 { return None; }
++        let (dw, dh) = if sw * h >= w * sh { (w, w * sh / sw) } else { (h * sw / sh, h) };
++        let dw = dw.max(2) & !1;
++        let dh = dh.max(2) & !1;
++        if dw > w || dh > h { return None; }
++        Some(((w - dw) / 2, (h - dh) / 2, dw, dh))
++    }
++
 +    pub fn decode_compound_view(&mut self, frame:i32, w:usize, h:usize) -> Option<&[f32]> {
 +        self.decode_f32_view(frame,w,h)?;
 +        let sw=unsafe { fpx_width(self.h) } as usize;let sh=unsafe { fpx_height(self.h) } as usize;
@@ -3657,7 +4463,7 @@ index 7bc6fbe..f71561d 100644
      /// Total video frame count of the open media (0 if unknown). Used to clamp a clip's length so it
      /// never references source frames past the media end.
      pub fn nframes(&self) -> i32 {
-@@ -1558,3 +1398,71 @@ impl Drop for Decoder {
+@@ -1558,3 +1496,71 @@ impl Drop for Decoder {
          unsafe { fpx_close(self.h) };
      }
  }
@@ -3730,10 +4536,10 @@ index 7bc6fbe..f71561d 100644
 +    { true }
 +}
 diff --git a/gcompose/src/main.rs b/gcompose/src/main.rs
-index c987aa3..722b308 100644
+index c987aa3..67beea4 100644
 --- a/gcompose/src/main.rs
 +++ b/gcompose/src/main.rs
-@@ -17,11 +17,19 @@
+@@ -17,11 +17,29 @@
  //!     A source token `STAB:<strength>:<path>` (strength 0..1) applies a bounded
  //!     adjacent-frame translation correction before GPU upload. It works in
  //!     base, overlay, and transition source slots; Strength 0 reads the source
@@ -3742,6 +4548,16 @@ index c987aa3..722b308 100644
 +//!     unchanged. The window scales with the canvas up to 96 output pixels
 +//!     at 1 pixel precision; rotation and perspective are outside this local
 +//!     translation estimator.
++//!     `STABGROUP <m00,...,m22> <current> <out>` warps a canvas-sized compound group picture
++//!     (FLOATDIM file or GPUDIM snapshot) with the same planned matrix convention as WARP
++//!     and writes an FP32 file or a GPU snapshot sink.
++//!     A source token `WARP:<m00>,<m01>,<m02>,<m10>,<m11>,<m12>,<m20>,<m21>,<m22>:<path>` resamples
++//!     the decoded source frame through a 3x3 warp planned by AIR std.media.stabilize (rotation,
++//!     perspective, smoothed camera path, crop zoom). The matrix maps output positions to source
++//!     positions in normalized coordinates of the fitted picture (origin at its centre, one unit =
++//!     half its height). Bilinear, edge replicated inside the picture; letterbox bars are kept. The
++//!     per-pixel arithmetic is std.media.stabilize.warp_rgba_f32's, operation for operation (f32,
++//!     no fused multiply-add), so the result equals AIR's CPU and GPU warps bit for bit.
  //!
  //! Serve commands (one per line; reply "DONE..."/"ERR\n", always flushed):
  //!
@@ -3755,14 +4571,23 @@ index c987aa3..722b308 100644
  //!   Preview frame (PREVIEW keyword + 24 positional fields; a keyword-less line is still
  //!   accepted for back-compat with one-shot/older clients):
  //!     PREVIEW <base> <over|-> <bf> <of> <op> <px> <py> <pw> <ph> <bright> <contrast> <sat>
-@@ -179,11 +187,22 @@ fn dec_path(s: &str) -> String {
+@@ -179,11 +197,31 @@ fn dec_path(s: &str) -> String {
  }
  
  fn main() {
 +    if !ffi::media_runtime_ready() { std::process::exit(2); }
      let args: Vec<String> = std::env::args().collect();
-+    ffi::set_hdr(args.iter().any(|arg| arg == "--hdr"));
++    let hdr = args.iter().any(|arg| arg == "--hdr");
++    ffi::set_hdr(if !hdr { 0 } else if args.iter().any(|arg| arg == "--hlg") { 2 } else { 1 });
 +    ffi::set_preview(!args.iter().any(|arg| arg == "--reference-color"));
++    ffi::set_linear(args.iter().any(|arg| arg == "--linear"));
++    let value_of = |name: &str| args.iter().position(|arg| arg == name).and_then(|i| args.get(i + 1)).cloned();
++    let master_display = value_of("--master-display");
++    let max_cll = value_of("--max-cll");
++    if let Some(report) = value_of("--light-report") { ffi::set_light_report(&report); }
++    if !ffi::set_mastering(master_display.as_deref(), max_cll.as_deref()) {
++        eprintln!("[GA_HDR_METADATA] Invalid --master-display or --max-cll value"); std::process::exit(2);
++    }
  
 +    if args.len() >= 5 && args[2] == "--size" {
 +        let width = args[3].parse::<usize>().unwrap_or(0);
@@ -3779,7 +4604,7 @@ index c987aa3..722b308 100644
          return;
      }
  
-@@ -198,7 +217,7 @@ fn main() {
+@@ -198,7 +236,7 @@ fn main() {
      match buf {
          Some(b) => {
              std::fs::write(out, &b).expect("write rgba");
@@ -3788,7 +4613,7 @@ index c987aa3..722b308 100644
          }
          None => {
              eprintln!("FAIL: could not decode {base}");
-@@ -211,35 +230,84 @@ fn main() {
+@@ -211,35 +249,84 @@ fn main() {
  ///
  /// The authoritative wire protocol (all commands, with the Wave-8 transition fields) is documented
  /// in the module header above; see the `PREVIEW`/`ENC` entries there for the full field list.
@@ -3833,7 +4658,7 @@ index c987aa3..722b308 100644
 -        eprintln!("FAIL: OpenCL self-check failed in --serve (init ok but compose round-trip broken)");
 -        std::process::exit(5);
 +        *gpu = Some(candidate);
-+    }
+     }
 +    Ok(gpu.as_ref().unwrap())
 +}
 +// Private opt-in record transport. A poisoned epoch is never resumed.
@@ -3883,7 +4708,7 @@ index c987aa3..722b308 100644
 +            self.poison();eprintln!("[GA_PROGRAM_PIPE] Persistent picture transfer failed");return false;
 +        }
 +        true
-     }
++    }
 +}
 +
 +fn serve() -> i32 {
@@ -3897,7 +4722,7 @@ index c987aa3..722b308 100644
  
      // LUT cache (Slice A — per-clip LOOK / LUT3D): one parsed `.cube` per path, reused across
      // frames so a held playhead / a long render with the same look does NOT reparse the file every
-@@ -256,9 +324,11 @@ fn serve() {
+@@ -256,10 +343,16 @@ fn serve() {
      // (which, after a look, holds the pre-look grade result). Updated by every PREVIEW; SCOPE does
      // not re-compose, so this faithfully tracks the displayed frame's final buffer.
      let mut last_final_is_look: bool = false;
@@ -3907,9 +4732,14 @@ index c987aa3..722b308 100644
      // ENC can stamp ts = enc_count / fps; enc_count is the running frame counter for the job.
 +    let root_canvas=(ffi::width(),ffi::height());
      let mut enc: Option<ffi::Encoder> = None;
++    // Export frames are encoded on a separate thread while the next frame is decoded and
++    // composed (EncPipe); CLOSE and OPEN join it, so the container receives exactly the same
++    // operations in the same order as before. GENESIS_ENC_THREAD=0 keeps the inline path.
++    let mut enc_pipe: Option<EncPipe> = None;
      let mut enc_fps: f64 = 30.0;
      let mut enc_count: i64 = 0;
-@@ -273,6 +343,8 @@ fn serve() {
+     // Whether the current encoder has a usable audio stream (finding #6). OPEN sets this true only
+@@ -273,6 +366,8 @@ fn serve() {
      // feeds the whole buffer to the encoder, WAVECLOSE writes it as a PCM WAV. `prog_active`
      // gates AUDIO so a stray AUDIO with no open session replies ERR rather than silently dropping.
      let mut prog: ProgAudio = ProgAudio::default();
@@ -3918,7 +4748,7 @@ index c987aa3..722b308 100644
  
      let stdin = std::io::stdin();
      let mut stdout = std::io::stdout();
-@@ -287,12 +359,57 @@ fn serve() {
+@@ -287,12 +382,68 @@ fn serve() {
          if line.is_empty() {
              continue;
          }
@@ -3942,6 +4772,10 @@ index c987aa3..722b308 100644
 +            "UTRANS"=>{
 +                let gpu=gpu.as_ref().unwrap();
 +                match upper_transition(gpu,line){Some(_)=>{last_final_is_look=false;Reply::Done(None)},None=>Reply::Err}
++            }
++            "STABGROUP"=>{
++                let gpu=gpu.as_ref().unwrap();
++                match stab_group(gpu,line){Some(_)=>{last_final_is_look=false;Reply::Done(None)},None=>Reply::Err}
 +            }
 +            "PICBEGIN"=>{
 +                let gpu = gpu.as_ref().unwrap();
@@ -3972,12 +4806,24 @@ index c987aa3..722b308 100644
 +            }
              "OPEN" => {
 -                if open_render(
++                if let Some(pipe) = enc_pipe.take() { let _ = pipe.join(); }
++                // Export decoders decode with threads (bit-exact pictures); preview and seek
++                // decoders opened outside OPEN..CLOSE keep the single-threaded default.
++                // GENESIS_EXPORT_DECODE_THREADS=0 keeps export decoding single-threaded too.
++                if std::env::var("GENESIS_EXPORT_DECODE_THREADS").ok().as_deref() != Some("0") {
++                    ffi::set_decode_threads(std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4));
++                }
 +                let gpu = gpu.as_ref().unwrap();
-+                if (ffi::width(),ffi::height())!=root_canvas || gpu.compound() { eprintln!("[GA_VIDEO_NESTED_PROTOCOL] Encoder OPEN requires restored root canvas"); Reply::Err } else if open_render(
++                if (ffi::width(),ffi::height())!=root_canvas || gpu.compound() { eprintln!("[GA_VIDEO_NESTED_PROTOCOL] Encoder OPEN requires restored root canvas"); ffi::set_decode_threads(0); Reply::Err } else if open_render(
                      line,
                      &mut enc,
                      &mut enc_fps,
-@@ -306,8 +423,9 @@ fn serve() {
+@@ -302,16 +453,19 @@ fn serve() {
+                 ) {
+                     Reply::Done(None)
+                 } else {
++                    ffi::set_decode_threads(0); // no session: nothing may open threaded decoders
+                     Reply::Err
                  }
              }
              "ENC" => {
@@ -3989,7 +4835,13 @@ index c987aa3..722b308 100644
                      &mut decoders,
                      &mut lut_cache,
                      &mut last_uploaded_lut,
-@@ -323,8 +441,15 @@ fn serve() {
+-                    enc.as_mut(),
++                    &mut enc,
++                    &mut enc_pipe,
+                     enc_fps,
+                     &mut enc_count,
+                     line,
+@@ -323,8 +477,15 @@ fn serve() {
              }
              // AUDIO no longer feeds the encoder directly: it MIXES one decoded clip range into the
              // active program-audio accumulator (render or playback) at a destination offset.
@@ -4007,7 +4859,7 @@ index c987aa3..722b308 100644
                      Reply::Done(None)
                  } else {
                      Reply::Err
-@@ -348,9 +473,21 @@ fn serve() {
+@@ -348,9 +509,21 @@ fn serve() {
                      Reply::Err
                  }
              }
@@ -4030,8 +4882,15 @@ index c987aa3..722b308 100644
                  None => Reply::Err,
              },
              // MEAS begins a MEASUREMENT-only accumulator session (no encoder, no WAV) — the level
-@@ -391,10 +528,9 @@ fn serve() {
+@@ -389,16 +562,24 @@ fn serve() {
+                 // then finish + close. The accumulator is the FULL timeline duration, so the audio
+                 // stream length matches the video. A video-only encoder (no aac) just skips the
                  // drain and finishes video-only.
++                // Every queued video frame is encoded before the audio drain and the trailer.
++                let video_ok = match enc_pipe.take() {
++                    Some(pipe) => match pipe.join() { Some((e, ok)) => { enc = Some(e); ok }, None => false },
++                    None => true,
++                };
                  let ok = match enc.take() {
                      Some(mut e) => {
 -                        if enc_audio_ok {
@@ -4040,11 +4899,19 @@ index c987aa3..722b308 100644
 -                        e.finish() // drop after this scope closes the encoder
 +                        let audio_ok = !enc_audio_ok || prog.drain_into_encoder(&mut e);
 +                        let finish_ok = e.finish();
-+                        audio_ok && finish_ok // drop after this scope closes the encoder
++                        video_ok && audio_ok && finish_ok // drop after this scope closes the encoder
                      }
                      None => false,
                  };
-@@ -406,7 +542,7 @@ fn serve() {
+                 enc_audio_ok = false; // encoder torn down: no audio stream until the next OPEN.
++                // Export decode threads end with the session: later decoders are single-threaded
++                // and the export's threaded decoders are dropped from the cache.
++                ffi::set_decode_threads(0);
++                decoders.retain(|_, d| !d.threaded());
+                 prog.clear(); // accumulator consumed; next OPEN/WAVE reallocates.
+                 if ok {
+                     Reply::Done(None)
+@@ -406,7 +587,7 @@ fn serve() {
                      Reply::Err
                  }
              }
@@ -4053,7 +4920,7 @@ index c987aa3..722b308 100644
                  Some(out) => Reply::Done(Some(out)),
                  None => Reply::Err,
              },
-@@ -429,7 +565,7 @@ fn serve() {
+@@ -429,7 +610,7 @@ fn serve() {
              // SCOPE runs a scope kernel on the LAST composed buffer left by the most recent PREVIEW
              // (NOT cleared between requests, NO re-compose here). `last_final_is_look` selects OUTB
              // (look none) vs LOOKB (a look ran) so the scope reads the POST-LOOK frame the UI shows.
@@ -4062,7 +4929,7 @@ index c987aa3..722b308 100644
                  Some(out) => Reply::Done(Some(out)),
                  None => Reply::Err,
              },
-@@ -445,12 +581,13 @@ fn serve() {
+@@ -445,12 +626,13 @@ fn serve() {
              // UI is showing. The only way it changes is another compose (a later PREVIEW/ENC) — which
              // is why the worker.rs `scope()` sends its PREVIEW immediately before SCOPE under one held
              // mutex.
@@ -4078,7 +4945,7 @@ index c987aa3..722b308 100644
                  line,
              ) {
                  Some(out_path) => Reply::Done(Some(out_path)),
-@@ -459,11 +596,12 @@ fn serve() {
+@@ -459,11 +641,12 @@ fn serve() {
              // Back-compat: a keyword-less line is still treated as a legacy positional preview
              // request (one-shot tools / older clients). New UI clients always send PREVIEW.
              _ => match handle_request(
@@ -4092,7 +4959,7 @@ index c987aa3..722b308 100644
                  line,
              ) {
                  Some(out_path) => Reply::Done(Some(out_path)),
-@@ -471,6 +609,15 @@ fn serve() {
+@@ -471,6 +654,15 @@ fn serve() {
              },
          };
  
@@ -4108,7 +4975,7 @@ index c987aa3..722b308 100644
          match reply {
              Reply::Done(Some(out)) => {
                  let _ = writeln!(stdout, "DONE {out}");
-@@ -482,9 +629,15 @@ fn serve() {
+@@ -482,9 +674,15 @@ fn serve() {
                  let _ = writeln!(stdout, "ERR");
              }
          }
@@ -4124,7 +4991,7 @@ index c987aa3..722b308 100644
  }
  
  /// A serve reply: DONE (optionally echoing an out path) or ERR.
-@@ -523,7 +676,7 @@ fn open_render(
+@@ -523,7 +721,7 @@ fn open_render(
      // token ("-" => none), <abitrate>=audio bitrate in bits/s (<=0 => the legacy 128000).
      // P29 adds: <acodec>=audio codec name token ("-" => the legacy "aac").
      // AIR adds optional <timeline_fps>. Older clients keep the 30 fps sampling clock.
@@ -4133,7 +5000,7 @@ index c987aa3..722b308 100644
          eprintln!("[gcompose] bad OPEN ({} fields): {line}", f.len());
          return false;
      }
-@@ -583,7 +736,7 @@ fn open_render(
+@@ -583,7 +781,7 @@ fn open_render(
      // program-audio accumulator feeds — only the OUTPUT codec changes (the config_audio swr converts
      // the fed FLT samples to the codec's sample format). The container (out path) must accept it.
      let acodec = if f[13] == "-" { "aac" } else { f[13] };
@@ -4142,7 +5009,7 @@ index c987aa3..722b308 100644
          match f[14].parse::<f64>() {
              Ok(value) if value > 0.0 && value.is_finite() => value,
              _ => return false,
-@@ -596,10 +749,21 @@ fn open_render(
+@@ -596,10 +794,21 @@ fn open_render(
      // OUTPUT (encoded) dims = the requested out_w×out_h. config_video builds the RGBA(in)→pixfmt
      // sws scaler from in_w/in_h to width/height, so the composed GVW×GVH frame is rescaled to the
      // chosen output resolution by the encoder — no change to the OpenCL compose path.
@@ -4166,7 +5033,7 @@ index c987aa3..722b308 100644
      *enc = None;
  
      let mut e = match ffi::Encoder::open(&out) {
-@@ -650,6 +814,7 @@ fn open_render(
+@@ -650,6 +859,7 @@ fn open_render(
          return false;
      }
  
@@ -4174,7 +5041,7 @@ index c987aa3..722b308 100644
      *enc = Some(e);
      // ENC timestamps each supplied timeline frame at enc_count / timeline_fps. Existing clients
      // omit the optional field and retain 30 fps. AIR supplies its sequence rate so the frame and
-@@ -659,7 +824,6 @@ fn open_render(
+@@ -659,10 +869,69 @@ fn open_render(
  
      // Allocate the program-audio accumulator for this render's full timeline duration (silence).
      // Each AUDIO line mixes a clip range into it; CLOSE drains it into the encoder.
@@ -4182,7 +5049,98 @@ index c987aa3..722b308 100644
      true
  }
  
-@@ -770,7 +934,7 @@ fn enc_frame(
++/// Video encoding off the command thread. The encoder moves into one thread that encodes the
++/// submitted frames in order; at most two frames wait (each GVW*GVH*4 floats), so memory stays
++/// bounded and the command thread blocks only when the encoder falls two frames behind. A
++/// failed frame is reported by the next ENC and by CLOSE. join() returns the encoder after every
++/// queued frame, so CLOSE drains audio and writes the trailer exactly as the inline path did.
++struct EncPipe {
++    tx: Option<std::sync::mpsc::SyncSender<(Vec<f32>, f64)>>,
++    back: std::sync::mpsc::Receiver<Vec<f32>>,
++    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
++    handle: Option<std::thread::JoinHandle<(ffi::Encoder, bool)>>,
++}
++
++impl EncPipe {
++    fn enabled() -> bool { std::env::var("GENESIS_ENC_THREAD").ok().as_deref() != Some("0") }
++
++    fn start(mut e: ffi::Encoder) -> EncPipe {
++        let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<f32>, f64)>(2);
++        let (back_tx, back) = std::sync::mpsc::channel::<Vec<f32>>();
++        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
++        let flag = failed.clone();
++        let handle = std::thread::spawn(move || {
++            let mut ok = true;
++            let mut rgba16: Vec<u16> = Vec::new();
++            let threads = std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4);
++            for (frame, ts) in rx {
++                ffi::rgba16_from_f32(&frame, &mut rgba16, threads);
++                if ok && !e.video_frame_u16(&rgba16, ts) {
++                    ok = false;
++                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
++                }
++                let _ = back_tx.send(frame);
++            }
++            (e, ok)
++        });
++        EncPipe { tx: Some(tx), back, failed, handle: Some(handle) }
++    }
++
++    fn failed(&self) -> bool { self.failed.load(std::sync::atomic::Ordering::SeqCst) }
++
++    /// A returned frame buffer to download into (no per-frame 33 MB allocation and zeroing).
++    fn spare(&self) -> Vec<f32> { self.back.try_recv().unwrap_or_default() }
++
++    fn submit(&self, frame: Vec<f32>, ts: f64) -> bool {
++        match self.tx.as_ref() { Some(tx) => tx.send((frame, ts)).is_ok() && !self.failed(), None => false }
++    }
++
++    /// Encode everything queued, then hand the encoder back with whether every frame succeeded.
++    fn join(mut self) -> Option<(ffi::Encoder, bool)> {
++        self.tx = None;
++        self.handle.take().and_then(|h| h.join().ok())
++    }
++}
++
++impl Drop for EncPipe {
++    fn drop(&mut self) {
++        self.tx = None;
++        if let Some(h) = self.handle.take() { let _ = h.join(); }
++    }
++}
++
+ /// Resolve the three wire LOOK fields (`<look_kind> <look_amt> <lut_path|->`) into the
+ /// `(look_kind, look_amt, lut_n)` triple the compose pipeline passes to `fpx_gpu_look`, performing
+ /// any LUT load + upload as a SIDE EFFECT (Slice A).
+@@ -735,18 +1004,19 @@ fn enc_frame(
+     decoders: &mut HashMap<String, ffi::Decoder>,
+     lut_cache: &mut HashMap<String, Option<ffi::Lut>>,
+     last_uploaded_lut: &mut Option<String>,
+-    enc: Option<&mut ffi::Encoder>,
++    enc: &mut Option<ffi::Encoder>,
++    enc_pipe: &mut Option<EncPipe>,
+     fps: f64,
+     enc_count: &mut i64,
+     line: &str,
+ ) -> bool {
+-    let e = match enc {
+-        Some(e) => e,
+-        None => {
+-            eprintln!("[gcompose] ENC with no open encoder");
+-            return false;
+-        }
+-    };
++    if enc.is_none() && enc_pipe.is_none() {
++        eprintln!("[gcompose] ENC with no open encoder");
++        return false;
++    }
++    if let Some(pipe) = enc_pipe.as_ref() {
++        if pipe.failed() { eprintln!("[gcompose] enc video_frame failed before @ {}", *enc_count); return false; }
++    }
+ 
+     let f: Vec<&str> = line.split_whitespace().collect();
+     // ENC + 12 composite + 1 P31 BLEND + 3 LOOK + 5 TRANSITION + 3 PER-CLIP GRADE + 12 P2 + 6 P4
+@@ -770,7 +1040,7 @@ fn enc_frame(
      // (AFTER dither), so the P38/ck_spill/mask indices stay unchanged. P41 appends the 2 filter fields
      // sol_thr temp at f[100..=101] (the new LAST tokens, AFTER sel_sat, pinned order `sol_thr temp`),
      // so the P39/P38/ck_spill/mask indices stay unchanged. ENC has NO out path (temp is the LAST token).
@@ -4191,7 +5149,7 @@ index c987aa3..722b308 100644
          eprintln!("[gcompose] bad ENC ({} fields): {line}", f.len());
          return false;
      }
-@@ -819,7 +983,8 @@ fn enc_frame(
+@@ -819,7 +1089,8 @@ fn enc_frame(
          Some(v) => v,
          None => return false,
      };
@@ -4201,7 +5159,7 @@ index c987aa3..722b308 100644
  
      // PER-CLIP GRADE fields (Triad-B P1): cbright/ccontrast/csat, applied BEFORE the program grade.
      let clip_grade = (|| {
-@@ -1123,9 +1288,15 @@ fn enc_frame(
+@@ -1123,9 +1394,15 @@ fn enc_frame(
      let vig_softness: f32 = if f.len() >= 108 {
          f[107].parse().unwrap_or(0.5)
      } else { 0.5 };
@@ -4218,7 +5176,7 @@ index c987aa3..722b308 100644
  
      // Decode base @ base_frame (cached), upload to slot 0. A "-" base is an explicit timeline
      // gap (finding #5): fill slot 0 with black (matching MojoMedia's black-gap behavior) and
-@@ -1133,9 +1304,9 @@ fn enc_frame(
+@@ -1133,9 +1410,9 @@ fn enc_frame(
      // RGBA8 file): read it straight into the slot, SKIPPING decode (see `upload_slot`). A black
      // frame also keeps timing if a real base can't be decoded.
      if base_path == "-" {
@@ -4230,7 +5188,7 @@ index c987aa3..722b308 100644
      }
  
      // Decode overlay if present and op>0; otherwise disable the composite. A `RAW:<path>` overlay is
-@@ -1144,6 +1315,7 @@ fn enc_frame(
+@@ -1144,6 +1421,7 @@ fn enc_frame(
      let mut eff_op = op;
      if over_path != "-" && op > 0.0 {
          if !upload_slot(gpu, decoders, 1, &over_path, over_frame) {
@@ -4238,7 +5196,7 @@ index c987aa3..722b308 100644
              eff_op = 0.0;
          }
      } else {
-@@ -1156,6 +1328,8 @@ fn enc_frame(
+@@ -1156,6 +1434,8 @@ fn enc_frame(
      // (~1286-1300): decode the boundary partner, upload slot 2, then track1(tt_id, rtt, tt_p).
      let eff_tt = resolve_trans(gpu, decoders, trans_kind, &trans_path, trans_frame);
  
@@ -4247,7 +5205,7 @@ index c987aa3..722b308 100644
      // Resolve the per-clip LOOK (load + upload the .cube for LUT3D, cached; VHS needs no LUT; a
      // missing/failed LUT degrades to no look). Then run the same transition→composite→look the
      // preview uses, downloading f32 for the encoder.
-@@ -1164,7 +1338,7 @@ fn enc_frame(
+@@ -1164,7 +1444,7 @@ fn enc_frame(
      // P4: chroma key only matters with an active overlay (it keys the OVER buffer); force ck_on=0 when
      // the overlay is disabled (no over clip / failed decode → eff_op==0) so we never key a stale slot.
      let eff_ck_on = if eff_op > 0.0 { ck_on } else { 0 };
@@ -4256,15 +5214,32 @@ index c987aa3..722b308 100644
          eff_tt, trans_prog, trans_param, eff_op, over_blend, px, py, pw, ph, cbright, ccontrast, csat, bright,
          contrast, sat, lk, la, ln, lift_r, lift_g, lift_b, gamma_r, gamma_g, gamma_b, gain_r,
          gain_g, gain_b, rot, scale, blur, eff_ck_on, ck_r, ck_g, ck_b, ck_sim, ck_smooth, ck_spill, curve,
-@@ -1181,6 +1355,7 @@ fn enc_frame(
+@@ -1181,10 +1461,21 @@ fn enc_frame(
          sel_band, sel_hshift, sel_sat,
          sol_thr, temp, fade, spatial_alpha,
      );
-+    let frame = gpu.download_f32(fin);
++    let mut frame = match enc_pipe.as_ref() { Some(pipe) => pipe.spare(), None => Vec::new() };
++    gpu.download_f32_into(fin, &mut frame);
      let ts = (*enc_count as f64) / fps;
-     if !e.video_frame(&frame, ts) {
-         eprintln!("[gcompose] enc video_frame failed @ {}", *enc_count);
-@@ -1290,6 +1465,12 @@ struct ProgAudio {
+-    if !e.video_frame(&frame, ts) {
+-        eprintln!("[gcompose] enc video_frame failed @ {}", *enc_count);
+-        return false;
++    if enc_pipe.is_none() && EncPipe::enabled() {
++        if let Some(e) = enc.take() { *enc_pipe = Some(EncPipe::start(e)); }
++    }
++    match enc_pipe.as_ref() {
++        Some(pipe) => { if !pipe.submit(frame, ts) { eprintln!("[gcompose] enc video_frame failed @ {}", *enc_count); return false; } }
++        None => {
++            let e = enc.as_mut().unwrap();
++            if !e.video_frame(&frame, ts) {
++                eprintln!("[gcompose] enc video_frame failed @ {}", *enc_count);
++                return false;
++            }
++        }
+     }
+     *enc_count += 1;
+     true
+@@ -1290,6 +1581,12 @@ struct ProgAudio {
      gain_env: Vec<(f64, f32)>, // (sec, gain), sorted ascending by sec
  }
  
@@ -4277,7 +5252,7 @@ index c987aa3..722b308 100644
  impl Default for ProgAudio {
      fn default() -> Self {
          ProgAudio { buf: Vec::new(), active: false, gain_env: Vec::new() }
-@@ -1300,21 +1481,24 @@ impl ProgAudio {
+@@ -1300,21 +1597,24 @@ impl ProgAudio {
      /// (Re)allocate the accumulator to `total_s` seconds of silence and mark it active. A prior
      /// (unconsumed) buffer is dropped. `total_s` is clamped to a sane ceiling so a pathological
      /// duration can't blow up the allocation.
@@ -4316,7 +5291,7 @@ index c987aa3..722b308 100644
      }
  
      /// Drop the accumulator and mark inactive (after CLOSE/WAVECLOSE consumes it).
-@@ -1326,7 +1510,8 @@ impl ProgAudio {
+@@ -1326,7 +1626,8 @@ impl ProgAudio {
      }
  
      /// Mix `samples` (interleaved stereo @ 48000, already gain-applied) into the accumulator at
@@ -4326,7 +5301,7 @@ index c987aa3..722b308 100644
      /// Samples that would land past the end of the accumulator are dropped (the accumulator is the
      /// authoritative timeline length, so a clip running slightly long is truncated to it).
      ///
-@@ -1350,8 +1535,7 @@ impl ProgAudio {
+@@ -1350,8 +1651,7 @@ impl ProgAudio {
          let room = self.buf.len() - start;
          let take = n.min(room);
          for i in 0..take {
@@ -4336,7 +5311,7 @@ index c987aa3..722b308 100644
          }
      }
  
-@@ -1360,24 +1544,34 @@ impl ProgAudio {
+@@ -1360,24 +1660,34 @@ impl ProgAudio {
      /// across calls), so chunking is purely to bound the per-call slice — the muxed result is the
      /// single continuous timeline-length program audio. Best-effort: a rejected chunk is logged and
      /// the drain stops (the already-fed audio still muxes on finish).
@@ -4375,7 +5350,7 @@ index c987aa3..722b308 100644
      }
  
      /// Per-channel PEAK + RMS of the accumulator, in dBFS (P3 level meter). Returns
-@@ -1397,7 +1591,7 @@ impl ProgAudio {
+@@ -1397,7 +1707,7 @@ impl ProgAudio {
          for fr in 0..frames {
              let base = fr * PROG_CH;
              for ch in 0..PROG_CH {
@@ -4384,7 +5359,7 @@ index c987aa3..722b308 100644
                  let a = s.abs();
                  if a > peak[ch] {
                      peak[ch] = a;
-@@ -1432,8 +1626,8 @@ impl ProgAudio {
+@@ -1432,8 +1742,8 @@ impl ProgAudio {
          let mut re = vec![0.0f32; N];
          let mut im = vec![0.0f32; N];
          for i in 0..take {
@@ -4395,7 +5370,7 @@ index c987aa3..722b308 100644
              let s = 0.5 * (l + r);
              // Hann window
              let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (N as f32 - 1.0)).cos();
-@@ -1460,7 +1654,7 @@ impl ProgAudio {
+@@ -1460,7 +1770,7 @@ impl ProgAudio {
          if win == 0 { return out; }
          for k in 0..n {
              let fr = (k * win) / n;            // decimate the window to n points
@@ -4404,7 +5379,7 @@ index c987aa3..722b308 100644
          }
          out
      }
-@@ -1534,7 +1728,7 @@ fn gainenv_set(line: &str, prog: &mut ProgAudio) -> bool {
+@@ -1534,7 +1844,7 @@ fn gainenv_set(line: &str, prog: &mut ProgAudio) -> bool {
  /// Per-clip audio-decode capacity ceiling (in FLOATS), shared by AUDIO mixing. Mirrors MojoMedia's
  /// AUF (180 s stereo 48k + headroom) used as a per-decode cap. Bounds the temp decode buffer and
  /// guarantees the `cap as c_int` narrowing in ffi::decode_audio_range is lossless & positive.
@@ -4413,7 +5388,7 @@ index c987aa3..722b308 100644
  
  /// `AUDIO <path> <src_in_s> <dur_s> <dst_offset_s> <gain> <fade_in_s> <fade_out_s> <clip_len_s>
  /// <range_local_s> <fx_chain|->` — decode the SOURCE audio range [src_in_s, src_in_s+dur_s) of
-@@ -1546,19 +1740,1219 @@ const AUDIO_CAP_MAX: usize = 180 * PROG_SR * PROG_CH + 8192;
+@@ -1546,19 +1856,1459 @@ const AUDIO_CAP_MAX: usize = 180 * PROG_SR * PROG_CH + 8192;
  /// full length is `clip_len_s`. This is the timeline-sync fix plus per-clip volume/fades/FX: the clip
  /// is positioned at its timeline offset, not concatenated.
  ///
@@ -4748,6 +5723,13 @@ index c987aa3..722b308 100644
 +        Ok(Self { gain: gain as f32, fade_in, fade_out, length, gain_keys, fade_keys, pan_keys, track_gain_keys, track_pan_keys })
 +    }
 +    fn apply(&self, samples: &mut [f32], offset: usize) {
++        // Without fades or curves every frame below computes gain*1.0*1.0 = gain: a constant
++        // product (an exact no-op at unit gain), so skip the per-frame evaluation.
++        if self.fade_in == 0.0 && self.fade_out == 0.0 && self.fade_keys.is_none() && self.gain_keys.is_none() &&
++            self.pan_keys.is_none() && self.track_gain_keys.is_none() && self.track_pan_keys.is_none() {
++            if self.gain != 1.0 { for value in samples.iter_mut() { *value *= self.gain; } }
++            return;
++        }
 +        // Same gain*animated*product order as flat AUDIO; only the parent root
 +        // output applies the final limiter. Curves have complete raw contexts.
 +        for (fr, frame) in samples.chunks_exact_mut(2).enumerate() {
@@ -5000,8 +5982,60 @@ index c987aa3..722b308 100644
 +fn nest_native_eof(node:&NestNode,nodes:&[NestNode])->bool {
 +    node.native_eof.is_some() || (node.tail && nodes.iter().any(|child|child.parent==node.id && child.native_eof.is_some()))
 +}
++// Longest effect tail a retained-tail graph may produce after its input ends. FFmpeg aecho emits
++// exactly its longest delay after EOF (samples = delay ms * rate / 1000, truncated), stage after
++// stage, so a chain's echo tail is the sum over its aecho stages of the longest delay. The bound
++// is that sum (rounded up), never less than the original 5 s budget, and at most 60 s; the tail
++// is read and written in 5 s blocks, so memory stays one block per clip at any bound.
++const NEST_TAIL_MAX: usize = 48000 * 60;
++fn echo_tail_frames(chain: &str) -> Option<usize> {
++    let mut total = 0usize;
++    for stage in chain.split(',') {
++        let Some(arguments) = stage.strip_prefix("aecho=") else { continue };
++        let delays = arguments.split(':').nth(2)?;
++        let mut longest = 0f64;
++        for delay in delays.split('|') {
++            let value = delay.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0 && *v <= 90000.0)?;
++            longest = longest.max(value);
++        }
++        total = total.checked_add((longest * PROG_SR as f64 / 1000.0).ceil() as usize)?;
++    }
++    Some(total)
++}
++// Tail frames a node may add after its body (0 without a tail). Native-EOF graphs keep 5 s.
++fn nest_tail_bound(node:&NestNode,nodes:&[NestNode])->Result<usize,String> {
++    if !node.tail { return Ok(0); }
++    if nest_native_eof(node,nodes) { return Ok(NEST_BLOCK); }
++    let chain = match &node.input {
++        NestInput::Leaf { .. } => node.chain.as_str(),
++        NestInput::Bus { .. } => nodes.iter().find(|child| child.parent == node.id).map_or("-", |child| child.chain.as_str()),
++    };
++    let echo = echo_tail_frames(chain).ok_or_else(|| nest_error("GA_AUDIO_CONTEXT_TAIL", "Retained tail needs explicit echo delays"))?;
++    if echo > NEST_TAIL_MAX { return Err(nest_error("GA_AUDIO_CONTEXT_TAIL", "Echo tail exceeds 60 seconds")); }
++    Ok(echo.max(NEST_BLOCK))
++}
++// Reads a graph's remaining output after its body in 5 s blocks, at most `limit` frames;
++// `each` receives every block with its offset from the start of the tail.
++fn nest_read_tail(decoder:&mut ffi::AudioStream, limit:usize, mut each:impl FnMut(&mut [f32], usize)->Result<(),String>)->Result<usize,String> {
++    let mut frames = 0usize;
++    loop {
++        let want = NEST_BLOCK.min(limit - frames + 1);
++        let mut block = decoder.read_actual(want)
++            .ok_or_else(|| nest_error("GA_AUDIO_CONTEXT_TAIL", "Actual native tail failed"))?;
++        let received = block.len()/2;
++        if frames + received > limit {
++            return Err(nest_error("GA_AUDIO_CONTEXT_TAIL", "Actual tail exceeds its echo bound plus verified native body phase"));
++        }
++        if block.iter().any(|value| !value.is_finite()) {
++            return Err(nest_error("GA_AUDIO_CONTEXT_TAIL", "Nonfinite actual native tail"));
++        }
++        each(&mut block, frames)?;
++        frames += received;
++        if received < want { return Ok(frames); }
++    }
++}
 +#[derive(PartialEq)]
-+struct NestIdentity { lines: Vec<String>, source_stamps: Vec<(String, u64, u128)> }
++struct NestIdentity { lines: Vec<String>, source_stamps: Vec<(String, u64, u128)>, window: Option<(i64, i64)> }
 +struct NestPending { directory: std::path::PathBuf, lines: Vec<String>, bytes: usize }
 +struct NestFiles { paths: Vec<std::path::PathBuf> }
 +impl NestFiles {
@@ -5014,15 +6048,20 @@ index c987aa3..722b308 100644
 +impl Drop for NestFiles {
 +    fn drop(&mut self) { for path in &self.paths { let _ = std::fs::remove_file(path); } }
 +}
++// spans[i] = (first stored absolute sample, end of stored samples, complete): a full commit
++// stores [start, audible end) of every node; a range commit may store only part of a root.
 +struct NestAccepted { identity: NestIdentity, nodes: Vec<NestNode>, paths: Vec<std::path::PathBuf>,
-+    generation: u64, audible_ends: Vec<i64>, cache_stamps: Vec<(std::time::SystemTime, Option<std::time::SystemTime>)>, _files: NestFiles, bytes: u64 }
++    generation: u64, audible_ends: Vec<i64>, cache_stamps: Vec<(std::time::SystemTime, Option<std::time::SystemTime>)>, _files: NestFiles, bytes: u64,
++    spans: Vec<(i64, i64, bool)> }
++// stop_after: a range commit stops reading once that many body frames were emitted.
 +fn nest_process_body(node: &NestNode, decoder: &mut ffi::AudioStream, body_override:Option<usize>, phase_short:usize,native_eof:bool,
-+    mut consume: impl FnMut(&[f32]) -> Result<(), String>) -> Result<(usize,usize), String> {
++    stop_after: Option<usize>, mut consume: impl FnMut(&[f32]) -> Result<(), String>) -> Result<(usize,usize), String> {
 +    let body = body_override.unwrap_or_else(||node.phase.as_ref().map_or((node.end-node.start) as usize,|p|p.original_body));
 +    let (total, crop) = node.context.as_ref().map_or((body, 0), |c| (c.processing, c.crop));
 +    let finish = crop.checked_add(body).ok_or_else(|| nest_error("GA_AUDIO_CONTEXT", "Body sample interval overflows"))?;
-+    let mut at = 0usize; let mut emitted = 0usize; let mut blocks = 0usize;
++    let mut at = 0usize; let mut emitted = 0usize; let mut blocks = 0usize; let mut stopped = false;
 +    while at < total {
++        if stop_after.is_some_and(|limit| emitted >= limit) { stopped = true; break; }
 +        let count = (total-at).min(NEST_BLOCK);
 +        let actual_phase=native_eof || node.phase.is_some() || body_override.is_some();
 +        let mut values = if actual_phase {decoder.read_actual(count)}else{decoder.read(count)}
@@ -5047,7 +6086,7 @@ index c987aa3..722b308 100644
 +        // verified negative native phase. Its cache owns actual EOF, never padding.
 +        if received<count {break;}
 +    }
-+    if emitted < body && node.phase.is_none() && body_override.is_none() && (!native_eof || at==total) {
++    if !stopped && emitted < body && node.phase.is_none() && body_override.is_none() && (!native_eof || at==total) {
 +        // Original sample phase is retained across fractional-FPS Move; only
 +        // the authored endpoint may have one additional zero sample.
 +        if body-emitted != 1 { return Err(nest_error("GA_AUDIO_CONTEXT", "Unproved endpoint padding")); }
@@ -5074,25 +6113,97 @@ index c987aa3..722b308 100644
 +}
 +fn nest_write_samples(file: &mut std::fs::File, samples: &[f32]) -> Result<(), String> {
 +    // Raw float serialization intentionally has NO final_audio_sample mapping.
-+    let mut bytes = Vec::new(); bytes.try_reserve_exact(samples.len() * 4).map_err(|_| nest_capacity("Cannot reserve float block bytes"))?;
-+    for value in samples {
-+        if !value.is_finite() { return Err(nest_render("Nonfinite nested audio sample")); }
-+        bytes.extend_from_slice(&value.to_le_bytes());
++    if !samples.iter().all(|value| value.is_finite()) { return Err(nest_render("Nonfinite nested audio sample")); }
++    #[cfg(target_endian = "little")]
++    {
++        // Little-endian f32 memory is already the cache's byte order: write it in place.
++        let bytes = unsafe { std::slice::from_raw_parts(samples.as_ptr() as *const u8, samples.len() * 4) };
++        file.write_all(bytes).map_err(|_| nest_cache("Cannot write float cache block"))
 +    }
-+    file.write_all(&bytes).map_err(|_| nest_cache("Cannot write float cache block"))
++    #[cfg(not(target_endian = "little"))]
++    {
++        let mut bytes = Vec::new(); bytes.try_reserve_exact(samples.len() * 4).map_err(|_| nest_capacity("Cannot reserve float block bytes"))?;
++        for value in samples { bytes.extend_from_slice(&value.to_le_bytes()); }
++        file.write_all(&bytes).map_err(|_| nest_cache("Cannot write float cache block"))
++    }
++}
++// A direct clip is a leaf wrapped in a neutral bus: unit gain, no fades, keys, chain or context,
++// over exactly one child spanning the same samples. Its generic processing sums the child into
++// a new float file (0.0 + x) and passes that through an identity 48 kHz graph, so its output is
++// the child cache with each -0.0 written as +0.0. That output is produced directly from the
++// child file; nested and processed buses keep the generic path.
++fn nest_identity_wrapper(node: &NestNode, child: &NestNode) -> bool {
++    let e = &node.envelope;
++    matches!(node.input, NestInput::Bus { begin, end } if begin == node.start && end == node.end) &&
++        child.start == node.start && child.end == node.end && child.tail == node.tail &&
++        node.chain == "-" && node.context.is_none() && node.phase.is_none() && node.native_eof.is_none() &&
++        e.gain == 1.0 && e.fade_in == 0.0 && e.fade_out == 0.0 && e.gain_keys.is_none() && e.fade_keys.is_none() &&
++        e.pan_keys.is_none() && e.track_gain_keys.is_none() && e.track_pan_keys.is_none()
++}
++// What a render stored: body and tail frames of the complete graph output that was produced,
++// whether any stored sample is -0.0, and the stored part (node-relative first frame, count;
++// complete = the graph ran to its actual EOF).
++struct NestRendered { total: i64, tail: usize, negative_zero: bool, from: usize, stored: usize, complete: bool }
++// Renders one node's graph output into its float cache. The graph always starts at the node's
++// original start, so every stored sample carries the full decoder/resampler/filter history.
++// store = None stores everything (body, actual tail). store = Some((from, to)) stores only
++// node-relative frames [from, to) and, when `to` is set, stops reading there (no tail).
++fn nest_render_node(node: &NestNode, nodes: &[NestNode], source_path: &str, source: f64, duration: f64,
++    writer: &mut std::fs::File, store: Option<(usize, Option<usize>)>) -> Result<NestRendered, String> {
++    use std::io::Write;
++    let (from, to) = store.unwrap_or((0, None));
++    let (source, duration) = node.context.as_ref().map_or((source,duration), |c| (c.source,c.duration));
++    let mut decoder = ffi::AudioStream::open(source_path, source, duration, &node.chain)
++        .ok_or_else(|| nest_render("Cannot open nested source or enclosing filter graph"))?;
++    let phase_body=nest_phase_body(node,nodes);
++    let planned_body = phase_body.map_or(node.end-node.start,|body|body as i64);
++    nest_write_header(writer, planned_body)?;
++    let phase_short=nest_phase_resampler_delta(node,nodes).saturating_neg().max(0) as usize;
++    let mut negative_zero = false;
++    let mut seen = 0usize; let mut stored = 0usize;
++    let (_,actual_body)=nest_process_body(node, &mut decoder, phase_body, phase_short,nest_native_eof(node,nodes), to, |values| {
++        let frames = values.len()/2;
++        let first = from.clamp(seen, seen+frames); let end = to.map_or(seen+frames, |t| t.clamp(seen, seen+frames));
++        seen += frames;
++        if end > first { stored += end-first; nest_write_tracked(writer, &values[(first+frames-seen)*2..(end+frames-seen)*2], &mut negative_zero) }
++        else { Ok(()) }
++    })?;
++    let total=actual_body as i64;
++    let mut tail_frames = 0usize;
++    if node.tail && to.is_none() {
++        let tail_limit=(nest_tail_bound(node,nodes)? as i64+nest_phase_resampler_delta(node,nodes)) as usize;
++        tail_frames = nest_read_tail(&mut decoder, tail_limit, |block, offset| {
++            node.envelope.apply(block, actual_body + offset);
++            let frames = block.len()/2;
++            let skip = from.saturating_sub(actual_body + offset).min(frames);
++            stored += frames-skip;
++            nest_write_tracked(writer, &block[skip*2..], &mut negative_zero)
++        })?;
++    }
++    use std::io::{Seek, SeekFrom};
++    writer.seek(SeekFrom::Start(0)).map_err(|_| nest_cache("Cannot finalize cache header"))?;
++    nest_write_header(writer, stored as i64)?;
++    writer.flush().map_err(|_| nest_cache("Cannot flush nested output cache"))?;
++    Ok(NestRendered { total, tail: tail_frames, negative_zero, from: from.min(actual_body+tail_frames), stored, complete: to.is_none() })
++}
++// Writes samples and records whether any is -0.0 (the identity wrapper turns those into +0.0).
++fn nest_write_tracked(file: &mut std::fs::File, samples: &[f32], negative_zero: &mut bool) -> Result<(), String> {
++    if samples.iter().any(|v| *v == 0.0 && v.is_sign_negative()) { *negative_zero = true; }
++    nest_write_samples(file, samples)
 +}
 +fn nest_read_samples(file: &mut std::fs::File, offset: i64, frames: usize) -> Result<Vec<f32>, String> {
 +    use std::io::{Read, Seek, SeekFrom};
 +    file.seek(SeekFrom::Start(NEST_HEADER + offset as u64 * 8)).map_err(|_| nest_cache("Cannot seek float cache"))?;
-+    let mut bytes = Vec::new(); bytes.try_reserve_exact(frames * 8).map_err(|_| nest_capacity("Cannot reserve float read block"))?;
-+    bytes.resize(frames * 8, 0);
-+    file.read_exact(&mut bytes).map_err(|_| nest_cache("Incomplete float cache block"))?;
-+    let mut out = Vec::new(); out.try_reserve_exact(frames * 2).map_err(|_| nest_capacity("Cannot reserve float samples"))?;
-+    for value in bytes.chunks_exact(4) {
-+        let value = f32::from_le_bytes(value.try_into().unwrap());
-+        if !value.is_finite() { return Err(nest_cache("Nonfinite float cache sample")); }
-+        out.push(value);
++    let mut out: Vec<f32> = Vec::new(); out.try_reserve_exact(frames * 2).map_err(|_| nest_capacity("Cannot reserve float samples"))?;
++    out.resize(frames * 2, 0.0);
++    {
++        // Read straight into the sample buffer; little-endian hosts need no conversion.
++        let bytes = unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, frames * 8) };
++        file.read_exact(bytes).map_err(|_| nest_cache("Incomplete float cache block"))?;
 +    }
++    #[cfg(not(target_endian = "little"))]
++    for value in out.iter_mut() { *value = f32::from_le_bytes(value.to_ne_bytes()); }
++    if !out.iter().all(|value| value.is_finite()) { return Err(nest_cache("Nonfinite float cache sample")); }
 +    Ok(out)
 +}
 +fn nest_peak_output(directory: &std::path::Path, output: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
@@ -5195,7 +6306,19 @@ index c987aa3..722b308 100644
 +        pending.lines.push(line.to_owned()); Ok(())
 +    }
 +    fn commit(&mut self, line: &str) -> Result<(), String> {
-+        if line != "NESTCOMMIT" { return Err(nest_protocol("Invalid nested commit fields")); }
++        // NESTCOMMIT [<first> <last>]: with a sample window, direct clips store only the part of
++        // their output inside [first, last) (still processed from their original start) and
++        // stop decoding at `last`; only those stored samples can be mixed afterwards.
++        let fields: Vec<_> = line.split_whitespace().collect();
++        let window = match fields.as_slice() {
++            ["NESTCOMMIT"] => None,
++            ["NESTCOMMIT", first, last] => {
++                let (first, last) = (nest_sample(first)?, nest_sample(last)?);
++                if last <= first { return Err(nest_protocol("Empty nested commit window")); }
++                Some((first, last))
++            }
++            _ => return Err(nest_protocol("Invalid nested commit fields")),
++        };
 +        let pending = self.pending.take().ok_or_else(|| nest_protocol("No nested tree transaction"))?;
 +        if pending.lines.is_empty() { return Err(nest_protocol("Nested tree has no root bus")); }
 +        let mut nodes = Vec::new();
@@ -5207,7 +6330,8 @@ index c987aa3..722b308 100644
 +        let mut budget = 0u64; let mut source_stamps = Vec::new();
 +        for (i, node) in nodes.iter().enumerate() {
 +            if node.tail {
-+                if node.end.checked_add(NEST_BLOCK as i64+nest_phase_extra(node,&nodes)).is_none_or(|end| end > 9007199254740991) {
++                let tail_bound = nest_tail_bound(node, &nodes)?;
++                if node.end.checked_add(tail_bound as i64+nest_phase_extra(node,&nodes)).is_none_or(|end| end > 9007199254740991) {
 +                    return Err(nest_error("GA_AUDIO_CONTEXT_TAIL", "Audible endpoint exceeds exact sample coordinates"));
 +                }
 +                match &node.input {
@@ -5237,7 +6361,7 @@ index c987aa3..722b308 100644
 +                }
 +                // Reserve every possible tail BEFORE touching decoders/files.
 +                let tail_bytes = if matches!(node.input, NestInput::Bus { .. }) {16} else {8};
-+                budget = budget.checked_add(NEST_BLOCK as u64 * tail_bytes)
++                budget = budget.checked_add(tail_bound as u64 * tail_bytes)
 +                    .ok_or_else(|| nest_capacity("Retained-tail cache budget overflows"))?;
 +            }
 +            let mut cursor = i; let mut seen = std::collections::HashSet::new();
@@ -5267,7 +6391,7 @@ index c987aa3..722b308 100644
 +            }
 +        }
 +        if budget > NEST_DISK_MAX { return Err(nest_capacity("Nested float caches exceed 32 GiB")); }
-+        let identity = NestIdentity { lines: pending.lines, source_stamps };
++        let identity = NestIdentity { lines: pending.lines, source_stamps, window };
 +        if self.accepted.as_ref().is_some_and(|tree| tree.identity == identity) {
 +            self.cache_hits += 1;
 +            if std::env::var_os("GENESIS_NESTED_PROFILE").is_some_and(|value| value == "1") {
@@ -5300,7 +6424,60 @@ index c987aa3..722b308 100644
 +        let timer = std::time::Instant::now();
 +        let mut files = NestFiles { paths: Vec::new() }; let mut paths = Vec::new();
 +        let mut audible_ends: Vec<i64> = Vec::new();
++        let mut negative_zeros: Vec<bool> = Vec::new();
 +        let mut actual_bytes = 0u64;
++        // Source leaves depend on nothing but their own decoder and graph, so they render
++        // concurrently (each into its own file, one 5 s block in memory per thread). Results
++        // are consumed below in node order, so errors and published caches match sequential
++        // processing exactly. GENESIS_AUDIO_PREP_THREADS=1 renders them in order instead.
++        let mut spans: Vec<(i64, i64, bool)> = Vec::new();
++        // Range commits store only the window for leaves of direct clips (one source leaf under
++        // its neutral wrapper, no preserved phase or native EOF). Everything else stays complete.
++        let mut stores: Vec<Option<(usize, Option<usize>)>> = vec![None; nodes.len()];
++        if let Some((first, last)) = window {
++            for (i, node) in nodes.iter().enumerate() {
++                if !matches!(node.input, NestInput::Leaf { .. }) || node.phase.is_some() || node.native_eof.is_some() { continue; }
++                let Some(&root) = ids.get(node.parent.as_str()) else { continue };
++                if nodes[root].parent != "-" || nodes.iter().filter(|child| child.parent == nodes[root].id).count() != 1 ||
++                    !nest_identity_wrapper(&nodes[root], node) { continue; }
++                let tail = nest_tail_bound(node, &nodes)? as i64;
++                stores[i] = Some(if node.start >= last || node.end + tail <= first { (0, Some(0)) } else {
++                    ((first - node.start).max(0) as usize, if node.end >= last { Some((last - node.start) as usize) } else { None })
++                });
++            }
++        }
++        let mut leaf_results: Vec<Option<Result<NestRendered, String>>> = (0..nodes.len()).map(|_| None).collect();
++        let leaves: Vec<usize> = (0..nodes.len()).filter(|i| matches!(nodes[*i].input, NestInput::Leaf { .. })).collect();
++        let threads = std::env::var("GENESIS_AUDIO_PREP_THREADS").ok().and_then(|v| v.parse::<usize>().ok())
++            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get())).clamp(1, 4).min(leaves.len());
++        if threads > 1 {
++            let mut jobs = Vec::new();
++            for &i in &leaves {
++                let output = pending.directory.join(format!("nested-{}-{}-output.rf64", self.serial, i));
++                jobs.push((i, std::sync::Mutex::new(Some(files.create(output)?))));
++            }
++            let next = std::sync::atomic::AtomicUsize::new(0);
++            let done: Vec<std::sync::Mutex<Option<Result<NestRendered, String>>>> = (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
++            std::thread::scope(|scope| {
++                for _ in 0..threads {
++                    scope.spawn(|| loop {
++                        let job = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                        if job >= jobs.len() { break; }
++                        let (i, file) = &jobs[job];
++                        let mut writer = file.lock().unwrap().take().unwrap();
++                        let node = &nodes[*i];
++                        let result = match &node.input {
++                            NestInput::Leaf { path, source, duration } => nest_render_node(node, &nodes, path, *source, *duration, &mut writer, stores[*i]),
++                            NestInput::Bus { .. } => Err(nest_protocol("Leaf job is not a leaf")),
++                        };
++                        *done[job].lock().unwrap() = Some(result);
++                    });
++                }
++            });
++            for (job, slot) in done.into_iter().enumerate() {
++                leaf_results[jobs[job].0] = slot.into_inner().unwrap();
++            }
++        }
 +        for (i, node) in nodes.iter().enumerate() {
 +            let output = pending.directory.join(format!("nested-{}-{}-output.rf64", self.serial, i));
 +            let (input, source, duration) = match &node.input {
@@ -5311,6 +6488,45 @@ index c987aa3..722b308 100644
 +                            .ok_or_else(|| nest_protocol("Retained-tail child missing"))?;
 +                        audible_ends[child]
 +                    } else { *end };
++                    let only: Vec<_> = (0..i).filter(|child| nodes[*child].parent == node.id).collect();
++                    // A range-stored child is published as is (its span travels with it).
++                    let partial = only.len() == 1 && stores[only[0]].is_some();
++                    if only.len() == 1 && (partial || (actual_end > *begin && audible_ends[only[0]] == actual_end)) &&
++                        nest_identity_wrapper(node, &nodes[only[0]]) {
++                        let child = only[0];
++                        let (span_begin, span_end, complete) = spans[child];
++                        let frames = span_end - span_begin;
++                        let length = NEST_HEADER + frames as u64 * 8;
++                        if std::fs::metadata(&paths[child]).map_err(|_| nest_cache("Cannot inspect complete child float cache"))?.len() != length {
++                            return Err(nest_cache("Child float cache length differs from its audible endpoint"));
++                        }
++                        if negative_zeros[child] {
++                            // Rewrite the child's -0.0 samples as +0.0, block by block, in place.
++                            use std::io::{Seek, SeekFrom};
++                            let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&paths[child])
++                                .map_err(|_| nest_cache("Cannot open complete child float cache"))?;
++                            let mut position = 0i64;
++                            while position < frames {
++                                let count = (frames-position).min(NEST_BLOCK as i64) as usize;
++                                let mut values = nest_read_samples(&mut file, position, count)?;
++                                for value in values.iter_mut() { *value += 0.0; }
++                                file.seek(SeekFrom::Start(NEST_HEADER + position as u64 * 8)).map_err(|_| nest_cache("Cannot seek float cache"))?;
++                                nest_write_samples(&mut file, &values)?;
++                                position += count as i64;
++                            }
++                            file.flush().map_err(|_| nest_cache("Cannot flush child float cache"))?;
++                        }
++                        // The child cache becomes this wrapper's output; only the wrapper reads it.
++                        std::fs::rename(&paths[child], &output).map_err(|_| nest_cache("Cannot publish wrapper float cache"))?;
++                        for owned in files.paths.iter_mut() { if *owned == paths[child] { *owned = output.clone(); } }
++                        paths[child] = output.clone();
++                        audible_ends.push(span_end);
++                        spans.push((span_begin, span_end, complete));
++                        negative_zeros.push(false);
++                        actual_bytes = actual_bytes.checked_add(length).ok_or_else(|| nest_capacity("Actual output cache bytes overflow"))?;
++                        paths.push(output);
++                        continue;
++                    }
 +                    let path = pending.directory.join(format!("nested-{}-{}-sum.rf64", self.serial, i));
 +                    let mut sum_file = files.create(path.clone())?; nest_write_header(&mut sum_file, actual_end-begin)?;
 +                    let children: Vec<_> = (0..i).filter(|child| nodes[*child].parent == node.id).collect();
@@ -5349,40 +6565,28 @@ index c987aa3..722b308 100644
 +                nest_write_header(&mut writer,0)?;
 +                writer.flush().map_err(|_|nest_cache("Cannot flush empty native EOF wrapper"))?;
 +                audible_ends.push(node.start);
++                spans.push((node.start, node.start, true));
 +                actual_bytes=actual_bytes.checked_add(NEST_HEADER).ok_or_else(||nest_capacity("Empty cache byte budget overflows"))?;
 +                paths.push(output);
++                negative_zeros.push(false);
 +                continue;
 +            }
-+            let (source, duration) = node.context.as_ref().map_or((source,duration), |c| (c.source,c.duration));
-+            let mut decoder = ffi::AudioStream::open(source_path, source, duration, &node.chain)
-+                .ok_or_else(|| nest_render("Cannot open nested source or enclosing filter graph"))?;
-+            let mut writer = files.create(output.clone())?;
-+            let phase_body=nest_phase_body(node,&nodes);
-+            let planned_body = phase_body.map_or(node.end-node.start,|body|body as i64);
-+            nest_write_header(&mut writer, planned_body)?;
-+            let phase_short=nest_phase_resampler_delta(node,&nodes).saturating_neg().max(0) as usize;
-+            let (_,actual_body)=nest_process_body(node, &mut decoder, phase_body, phase_short,nest_native_eof(node,&nodes), |values| nest_write_samples(&mut writer, values))?;
-+            let total=actual_body as i64;
-+            let mut tail_frames = 0usize;
-+            if node.tail {
-+                let tail_limit=(NEST_BLOCK as i64+nest_phase_resampler_delta(node,&nodes)) as usize;
-+                let mut tail = decoder.read_to_end(tail_limit)
-+                    .ok_or_else(|| nest_error("GA_AUDIO_CONTEXT_TAIL", "Actual native tail failed or exceeds five seconds plus verified native body phase"))?;
-+                if tail.iter().any(|value| !value.is_finite()) {
-+                    return Err(nest_error("GA_AUDIO_CONTEXT_TAIL", "Nonfinite actual native tail"));
++            let rendered = match leaf_results[i].take() {
++                Some(result) => result?,
++                None => {
++                    let mut writer = files.create(output.clone())?;
++                    nest_render_node(node, &nodes, source_path, source, duration, &mut writer, stores[i])?
 +                }
-+                tail_frames = tail.len()/2;
-+                node.envelope.apply(&mut tail, total as usize);
-+                nest_write_samples(&mut writer, &tail)?;
-+                use std::io::{Seek, SeekFrom};
-+                writer.seek(SeekFrom::Start(0)).map_err(|_| nest_cache("Cannot finalize actual tail header"))?;
-+                nest_write_header(&mut writer, total + tail_frames as i64)?;
-+            }
-+            writer.flush().map_err(|_| nest_cache("Cannot flush nested output cache"))?;
-+            audible_ends.push(node.start + total + tail_frames as i64);
-+            actual_bytes = actual_bytes.checked_add(NEST_HEADER + (total as u64 + tail_frames as u64)*8)
++            };
++            let span_begin = node.start + rendered.from as i64;
++            let span_end = span_begin + rendered.stored as i64;
++            // Complete renders end at their actual EOF; a stopped range render ends at its window.
++            audible_ends.push(if rendered.complete { node.start + rendered.total + rendered.tail as i64 } else { span_end });
++            spans.push((span_begin, span_end, rendered.complete));
++            actual_bytes = actual_bytes.checked_add(NEST_HEADER + rendered.stored as u64 * 8)
 +                .ok_or_else(|| nest_capacity("Actual output cache bytes overflow"))?;
 +            paths.push(output);
++            negative_zeros.push(rendered.negative_zero);
 +        }
 +        if actual_bytes > budget { return Err(nest_capacity("Actual retained caches exceed reserved budget")); }
 +        self.directory = Some(pending.directory);
@@ -5392,7 +6596,7 @@ index c987aa3..722b308 100644
 +            let modified = metadata.modified().map_err(|_| nest_cache("Cannot bind completed float cache timestamp"))?;
 +            cache_stamps.push((modified, metadata.created().ok()));
 +        }
-+        self.accepted = Some(NestAccepted { identity, nodes, paths, generation: self.serial, audible_ends, cache_stamps, _files: files, bytes: actual_bytes });
++        self.accepted = Some(NestAccepted { identity, nodes, paths, generation: self.serial, audible_ends, cache_stamps, _files: files, bytes: actual_bytes, spans });
 +        self.warm_builds += 1;
 +        eprintln!("[GA_AUDIO_NESTED_STATS] builds={} hits={} cache_ms={:.3} prospective_bytes={}",
 +            self.warm_builds, self.cache_hits, timer.elapsed().as_secs_f64()*1000.0, budget);
@@ -5419,6 +6623,9 @@ index c987aa3..722b308 100644
 +        let frames = (node.end - node.start) as u64;
 +        if frames == 0 || frames > NEST_MAX_FRAMES as u64 {
 +            return Err(invalid("Envelope clip sample interval is invalid"));
++        }
++        if tree.spans[index] != (node.start, tree.audible_ends[index], true) {
++            return Err(nest_error("GA_AUDIO_NESTED_RANGE", "Envelope needs the complete clip, not a range commit"));
 +        }
 +        let directory = self.directory.as_ref().ok_or_else(|| invalid("Nested envelope cache is not owned"))?;
 +        let output = nest_peak_output(directory, std::path::PathBuf::from(dec_path(fields[3])))?;
@@ -5488,7 +6695,7 @@ index c987aa3..722b308 100644
 +            .ok_or_else(|| nest_render("Cannot open streamed source or filter graph"))?;
 +        let mut markers = NestFiles { paths: Vec::new() };
 +        let mut emitted = 0usize;
-+        let (blocks,_) = nest_process_body(&leaf, &mut decoder, None, 0,false, |values| {
++        let (blocks,_) = nest_process_body(&leaf, &mut decoder, None, 0,false, None, |values| {
 +            peaks.push(values)?; emitted += values.len()/2;
 +            // Opt-in bounded local witness: a completed real DSP block, never a
 +            // synthetic delay. Drop/host hard-kill cleanup removes this marker.
@@ -5535,6 +6742,9 @@ index c987aa3..722b308 100644
 +        if node.parent != "-" || matches!(node.input, NestInput::Leaf { .. }) {
 +            return Err(nest_protocol("Endpoint query needs a root bus"));
 +        }
++        if tree.spans[index] != (node.start, tree.audible_ends[index], true) {
++            return Err(nest_error("GA_AUDIO_NESTED_RANGE", "A range commit did not render this clip to its actual endpoint"));
++        }
 +        let audible = tree.audible_ends[index];
 +        let frames = audible.checked_sub(node.start).filter(|n| *n >= 0)
 +            .ok_or_else(|| nest_cache("Invalid accepted audible endpoint"))? as u64;
@@ -5572,7 +6782,7 @@ index c987aa3..722b308 100644
 +        let begin = nest_sample(f[2])?; let requested_end = nest_sample(f[3])?; let dst = nest_sample(f[4])?;
 +        let tail = f[0] == "NESTMIXTAIL";
 +        if tail && !node.tail { return Err(nest_error("GA_AUDIO_CONTEXT_TAIL", "Tail mix requires a marked direct root")); }
-+        let bound = if tail {node.end.checked_add(NEST_BLOCK as i64+nest_phase_extra(node,&tree.nodes))
++        let bound = if tail {node.end.checked_add(nest_tail_bound(node,&tree.nodes)? as i64+nest_phase_extra(node,&tree.nodes))
 +            .ok_or_else(|| nest_error("GA_AUDIO_CONTEXT_TAIL", "Audible endpoint overflows"))?}else{node.end};
 +        if begin < node.start || requested_end > bound || requested_end <= begin ||
 +            dst.checked_add(requested_end-begin).is_none_or(|last| last > 9007199254740991) {
@@ -5583,7 +6793,8 @@ index c987aa3..722b308 100644
 +        if !metadata.is_file() || metadata.file_type().is_symlink() {return Err(nest_cache("Nested cache is not an owned normal file"));}
 +        let mut file = std::fs::File::open(path).map_err(|_| nest_cache("Cannot open nested output"))?;
 +        let audible_end = tree.audible_ends[index];
-+        if file.metadata().map_err(|_| nest_cache("Cannot inspect nested output"))?.len() != NEST_HEADER + (audible_end-node.start) as u64 * 8 {
++        let (span_begin, span_end, complete) = tree.spans[index];
++        if file.metadata().map_err(|_| nest_cache("Cannot inspect nested output"))?.len() != NEST_HEADER + (span_end-span_begin) as u64 * 8 {
 +            return Err(nest_cache("Nested output length changed"));
 +        }
 +        if node.tail {
@@ -5595,8 +6806,8 @@ index c987aa3..722b308 100644
 +            let mut header = [0u8; 80];
 +            file.read_exact(&mut header).map_err(|_|nest_cache("Incomplete retained-tail cache header"))?;
 +            if &header[0..4] != b"RF64" || &header[8..16] != b"WAVEds64" ||
-+                u64::from_le_bytes(header[28..36].try_into().unwrap()) != (audible_end-node.start) as u64*8 ||
-+                u64::from_le_bytes(header[36..44].try_into().unwrap()) != (audible_end-node.start) as u64 {
++                u64::from_le_bytes(header[28..36].try_into().unwrap()) != (span_end-span_begin) as u64*8 ||
++                u64::from_le_bytes(header[36..44].try_into().unwrap()) != (span_end-span_begin) as u64 {
 +                return Err(nest_cache("Retained-tail cache header no longer matches its accepted audible endpoint"));
 +            }
 +            file.seek(SeekFrom::Start(NEST_HEADER)).map_err(|_|nest_cache("Cannot seek retained-tail cache"))?;
@@ -5604,11 +6815,15 @@ index c987aa3..722b308 100644
 +        // The request is a bounded window; EOF contributes nothing beyond its
 +        // ACTUAL cached endpoint, rather than publishing an invented tail pad.
 +        let end = requested_end.min(if tail {audible_end}else{node.end});
++        // A range commit stored only part of this clip: samples outside it were never kept.
++        if (!complete && requested_end > span_end) || (end > begin && (begin < span_begin || end > span_end)) {
++            return Err(nest_error("GA_AUDIO_NESTED_RANGE", "Mix outside the samples stored by a range commit"));
++        }
 +        let timer = std::time::Instant::now();
 +        let mut at = begin;
 +        while at < end {
 +            let count = (end-at).min(NEST_BLOCK as i64) as usize;
-+            let mut samples = nest_read_samples(&mut file, at-node.start, count)?;
++            let mut samples = nest_read_samples(&mut file, at-span_begin, count)?;
 +            if !prog.gain_env.is_empty() {
 +                for (offset, frame) in samples.chunks_exact_mut(2).enumerate() {
 +                    let gain = eval_gain_env(&prog.gain_env, (dst + at-begin + offset as i64) as f64 / PROG_SR as f64);
@@ -5642,7 +6857,7 @@ index c987aa3..722b308 100644
      // No active accumulator: a stray AUDIO outside an OPEN/WAVE session. ERR (client skips).
      if !prog.active {
          eprintln!("[gcompose] AUDIO with no active accumulator (no OPEN/WAVE)");
-@@ -1572,10 +2966,108 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
+@@ -1572,10 +3322,109 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
      // the path is a pool media path like ENC/THUMB), so a fixed-arity split is safe. The trailing 4
      // numeric fields carry the per-clip AUDIO FADE envelope (applied per-sample below); the FINAL
      // token is the per-clip libavfilter chain ("-" when the AudioFx is neutral).
@@ -5717,7 +6932,8 @@ index c987aa3..722b308 100644
 +            let parsed=if base==7 {NestAudioContext::parse2(&compact,count)}else{NestAudioContext::parse_endpoint(&compact,count,true)};
 +            let context=match parsed {Ok(v)=>v,Err(e)=>{eprintln!("{e}");return false;}};
 +            if tail && (context.crop+count < context.processing.saturating_sub(1) ||
-+                count.checked_add(NEST_BLOCK).and_then(|n|n.checked_mul(2)).is_none_or(|n|n>AUDIO_CAP_MAX)) {
++                echo_tail_frames(f[10]).is_none_or(|echo| echo > NEST_TAIL_MAX) ||
++                count.checked_add(echo_tail_frames(f[10]).unwrap_or(0).max(NEST_BLOCK)).and_then(|n|n.checked_mul(2)).is_none_or(|n|n>AUDIO_CAP_MAX)) {
 +                eprintln!("[GA_AUDIO_CONTEXT] Tail requires the original graph endpoint");return false;
 +            }
 +            audio_context=Some((context,count,tail));
@@ -5752,7 +6968,7 @@ index c987aa3..722b308 100644
      // WHITESPACE-SAFE WIRE: the UI percent-encodes the media path token (enc_path); decode it here
      // (dec_path) BEFORE opening the decoder. A space-free path decodes to itself (identity).
      let path = dec_path(f[1]);
-@@ -1628,50 +3120,102 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
+@@ -1628,50 +3477,102 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
          return false;
      }
  
@@ -5837,11 +7053,11 @@ index c987aa3..722b308 100644
 +            let decoder=fresh.as_mut().unwrap();
 +            let consumed=(context.crop+count).min(context.processing);
 +            if context_discard(decoder,context.processing-consumed).is_none() {eprintln!("[GA_AUDIO_CONTEXT_TAIL] Cannot finish original body");return false;}
-+            let mut values=match decoder.read_to_end(NEST_BLOCK) {
-+                Some(v) if v.iter().all(|n|n.is_finite())=>v,
-+                _=>{eprintln!("[GA_AUDIO_CONTEXT_TAIL] Native tail failed or exceeds five-second total budget");return false;},
-+            };
-+            audio_mix_samples(prog,&mut values,count,gain,fade_in_s,fade_out_s,clip_len_s,range_local_s,dst_off_s,&clip_keys,&fade_keys,&pan_keys,&track_gain_keys,&track_pan_keys);
++            let limit=echo_tail_frames(fx_chain).unwrap_or(0).max(NEST_BLOCK);
++            if let Err(error)=nest_read_tail(decoder,limit,|values,offset| {
++                audio_mix_samples(prog,values,count+offset,gain,fade_in_s,fade_out_s,clip_len_s,range_local_s,dst_off_s,&clip_keys,&fade_keys,&pan_keys,&track_gain_keys,&track_pan_keys);
++                Ok(())
++            }) {eprintln!("{error}");return false;}
 +        }
 +        return true;
 +    }
@@ -5873,11 +7089,11 @@ index c987aa3..722b308 100644
          }
 -    }
 +    };
-+
+ 
 +    audio_mix_samples(prog,&mut samples,0,gain,fade_in_s,fade_out_s,clip_len_s,range_local_s,dst_off_s,&clip_keys,&fade_keys,&pan_keys,&track_gain_keys,&track_pan_keys);
 +    true
 +}
- 
++
 +fn audio_mix_samples(prog:&mut ProgAudio,samples:&mut [f32],offset:usize,
 +    gain:f32,fade_in_s:f64,fade_out_s:f64,clip_len_s:f64,range_local_s:f64,dst_off_s:f64,
 +    clip_keys:&Option<ClipGainKeys>,fade_keys:&Option<ClipFadeKeys>,pan_keys:&Option<ClipGainKeys>,
@@ -5885,7 +7101,7 @@ index c987aa3..722b308 100644
      // Apply per-clip GAIN + FADE envelope in place (Triad-B P1). The gain is a flat linear multiplier;
      // the fades ramp the gain 0→1 over [0, fade_in_s) and 1→0 over [clip_len_s − fade_out_s,
      // clip_len_s) in CLIP-LOCAL time. Sample k (per channel) of this decoded range is at clip-local
-@@ -1685,13 +3229,16 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
+@@ -1685,13 +3586,16 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
      // Run the per-sample loop when the per-clip gain isn't unity, OR there's a fade, OR a master
      // envelope is present (the last clause is the GATE case: a flat-gain, fade-less clip still needs
      // the master envelope applied). When all three are absent the loop is skipped — identical to today.
@@ -5905,7 +7121,7 @@ index c987aa3..722b308 100644
              let mut env = 1.0f64;
              if fade_in_s > 0.0 && tl < fade_in_s {
                  let r = tl / fade_in_s;
-@@ -1704,9 +3251,16 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
+@@ -1704,9 +3608,16 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
              // P27: multiply by the MASTER gain envelope at this frame's ABSOLUTE timeline time
              // (dst_off_s = the clip's destination offset in the program; fr/sr = frames into the
              // range). Empty menv → eval_gain_env == 1.0 → unchanged.
@@ -5924,7 +7140,7 @@ index c987aa3..722b308 100644
              for ch in 0..PROG_CH {
                  samples[base + ch] *= g;
              }
-@@ -1717,8 +3271,7 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
+@@ -1717,8 +3628,7 @@ fn audio_mix(prog: &mut ProgAudio, line: &str) -> bool {
      // anything past the end so an offset at/after the timeline end is a harmless no-op.
      let dst_frame = (dst_off_s * PROG_SR as f64).round();
      let dst_frame = if dst_frame.is_finite() && dst_frame >= 0.0 { dst_frame as usize } else { 0 };
@@ -5934,7 +7150,7 @@ index c987aa3..722b308 100644
  }
  
  /// `WAVE <out_wav> <total_s>` — begin a PLAYBACK-ONLY accumulator session (no encoder). Allocates
-@@ -1739,8 +3292,7 @@ fn wave_open(line: &str, prog: &mut ProgAudio) -> bool {
+@@ -1739,8 +3649,7 @@ fn wave_open(line: &str, prog: &mut ProgAudio) -> bool {
      if !total_s.is_finite() || total_s < 0.0 {
          return false;
      }
@@ -5944,7 +7160,7 @@ index c987aa3..722b308 100644
  }
  
  /// `WAVECLOSE <out_wav>` — write the playback accumulator to `<out_wav>` as a 16-bit PCM stereo @
-@@ -1753,12 +3305,12 @@ fn wave_close(line: &str, prog: &mut ProgAudio) -> Option<String> {
+@@ -1753,12 +3662,12 @@ fn wave_close(line: &str, prog: &mut ProgAudio) -> Option<String> {
          eprintln!("[gcompose] bad WAVECLOSE ({} fields): {line}", f.len());
          return None;
      }
@@ -5959,7 +7175,7 @@ index c987aa3..722b308 100644
      prog.clear();
      if ok {
          Some(out.to_string())
-@@ -1788,8 +3340,7 @@ fn meas_open(line: &str, prog: &mut ProgAudio) -> bool {
+@@ -1788,8 +3697,7 @@ fn meas_open(line: &str, prog: &mut ProgAudio) -> bool {
      if !window_s.is_finite() || window_s < 0.0 {
          return false;
      }
@@ -5969,7 +7185,7 @@ index c987aa3..722b308 100644
  }
  
  /// `LEVELS <out>` — measure the active accumulator's per-channel PEAK + RMS (dBFS), write the 4
-@@ -1940,8 +3491,8 @@ fn write_wav_pcm16(path: &str, samples: &[f32], sr: u32, ch: u16) -> bool {
+@@ -1940,8 +3848,8 @@ fn write_wav_pcm16(path: &str, samples: &[f32], sr: u32, ch: u16) -> bool {
      out.extend_from_slice(b"data");
      out.extend_from_slice(&data_bytes.to_le_bytes());
      for &s in samples {
@@ -5980,7 +7196,7 @@ index c987aa3..722b308 100644
          out.extend_from_slice(&(v as i16).to_le_bytes());
      }
      std::fs::write(path, &out).is_ok()
-@@ -1974,7 +3525,8 @@ fn thumb(decoders: &mut HashMap<String, ffi::Decoder>, line: &str) -> Option<Str
+@@ -1974,7 +3882,8 @@ fn thumb(decoders: &mut HashMap<String, ffi::Decoder>, line: &str) -> Option<Str
          decoders.insert(path.clone(), d);
      }
      let dec = decoders.get_mut(&path)?;
@@ -5990,7 +7206,7 @@ index c987aa3..722b308 100644
      if std::fs::write(&out, &buf).is_err() {
          eprintln!("[gcompose] THUMB write failed: {out}");
          return None;
-@@ -2209,9 +3761,28 @@ fn handle_request(
+@@ -2209,9 +4118,28 @@ fn handle_request(
      lut_cache: &mut HashMap<String, Option<ffi::Lut>>,
      last_uploaded_lut: &mut Option<String>,
      last_final_is_look: &mut bool,
@@ -6019,7 +7235,7 @@ index c987aa3..722b308 100644
      // Accept both the new explicit form (`PREVIEW` + the positional fields) and the legacy
      // keyword-less form. Strip a leading PREVIEW keyword so the positional indices below are
      // identical for both (finding #3). The fields are the 12 composite fields + the 1 P31 BLEND field
-@@ -2243,10 +3814,11 @@ fn handle_request(
+@@ -2243,10 +4171,11 @@ fn handle_request(
      // fields sol_thr/temp (pinned order `sol_thr temp`) BETWEEN sel_sat and the out path (the out path
      // index shifts +2) → 102. The out path stays LAST, now f[101]; ck_spill is f[92]; the P38 fields are
      // f[93..=95]; the P39 fields are f[96..=98]; the P41 fields are f[99..=100].)
@@ -6033,7 +7249,7 @@ index c987aa3..722b308 100644
          eprintln!("[gcompose] bad request ({} fields): {line}", f.len());
          return None;
      }
-@@ -2277,7 +3849,8 @@ fn handle_request(
+@@ -2277,7 +4206,8 @@ fn handle_request(
      let trans_kind: i32 = f[16].parse().ok()?;
      let trans_prog: f32 = f[17].parse().ok()?;
      let trans_param: f32 = f[18].parse().ok()?;
@@ -6043,7 +7259,7 @@ index c987aa3..722b308 100644
      let trans_frame: i32 = f[20].parse().ok()?;
      // Triad-B P1 PER-CLIP GRADE fields.
      let cbright: f32 = f[21].parse().ok()?;
-@@ -2460,24 +4033,31 @@ fn handle_request(
+@@ -2460,24 +4390,31 @@ fn handle_request(
      let vig_softness: f32 = if f.len() >= 108 {
          f[106].parse().unwrap_or(0.5)
      } else { 0.5 };
@@ -6078,7 +7294,7 @@ index c987aa3..722b308 100644
      }
  
      // Decode over @ over_frame (if any), upload to slot 1. A `RAW:<path>` overlay is a P5 rasterized
-@@ -2486,6 +4066,7 @@ fn handle_request(
+@@ -2486,6 +4423,7 @@ fn handle_request(
      let mut eff_op = op;
      if over_path != "-" && op > 0.0 {
          if !upload_slot(gpu, decoders, 1, &over_path, over_frame) {
@@ -6086,7 +7302,7 @@ index c987aa3..722b308 100644
              eff_op = 0.0;
          }
      } else {
-@@ -2496,6 +4077,7 @@ fn handle_request(
+@@ -2496,6 +4434,7 @@ fn handle_request(
      // active (kind 0..7 + a real path), else -1 (track1 copies the base). Same side-effecting helper
      // the ENC path uses, so the preview and the export animate the transition identically.
      let eff_tt = resolve_trans(gpu, decoders, trans_kind, &trans_path, trans_frame);
@@ -6094,7 +7310,7 @@ index c987aa3..722b308 100644
  
      // Resolve the per-clip LOOK (load + upload the .cube for LUT3D, cached; VHS needs no LUT; a
      // missing/failed LUT degrades to no look). Then run the OpenCL pipeline (transition or base-copy
-@@ -2506,7 +4088,8 @@ fn handle_request(
+@@ -2506,7 +4445,8 @@ fn handle_request(
      // the overlay was disabled (no over clip / failed decode → eff_op==0), force ck_on=0 so we never
      // key a stale/irrelevant slot-1 buffer — identical output either way (pip ignores over at op=0).
      let eff_ck_on = if eff_op > 0.0 { ck_on } else { 0 };
@@ -6104,7 +7320,7 @@ index c987aa3..722b308 100644
          eff_tt, trans_prog, trans_param, eff_op, over_blend, px, py, pw, ph, cbright, ccontrast, csat, bright,
          contrast, sat, lk, la, ln, lift_r, lift_g, lift_b, gamma_r, gamma_g, gamma_b, gain_r,
          gain_g, gain_b, rot, scale, blur, eff_ck_on, ck_r, ck_g, ck_b, ck_sim, ck_smooth, ck_spill, curve,
-@@ -2526,9 +4109,51 @@ fn handle_request(
+@@ -2526,9 +4466,51 @@ fn handle_request(
      // Record the final buffer so a following SCOPE reads the POST-LOOK frame the UI is showing.
      *last_final_is_look = fin;
  
@@ -6159,7 +7375,7 @@ index c987aa3..722b308 100644
      }
      Some(out_path)
  }
-@@ -2539,60 +4164,117 @@ fn decode_cached(
+@@ -2539,60 +4521,272 @@ fn decode_cached(
      decoders: &mut HashMap<String, ffi::Decoder>,
      path: &str,
      frame: i32,
@@ -6311,10 +7527,165 @@ index c987aa3..722b308 100644
 -    let samples = ((h - 128 + 15) / 16 * ((w - 128 + 15) / 16)) as u64;
 -    if lowest > samples * 3 * 32 { None } else { Some(best) }
 +    if lowest > samples * 3 * (32 * 257) { None } else { Some(best) }
++}
++
++// AIR std.media.stabilize warp (see the WARP token above). Matrices are row-major [m00..m22].
++fn warp_parse(spec: &str) -> Option<[f64; 9]> {
++    let mut m = [0.0f64; 9];
++    let mut n = 0usize;
++    for part in spec.split(',') {
++        if n >= 9 { return None; }
++        let v: f64 = part.parse().ok()?;
++        if !v.is_finite() { return None; }
++        m[n] = v;
++        n += 1;
++    }
++    if n == 9 { Some(m) } else { None }
++}
++
++fn warp_multiply(a: &[f64; 9], b: &[f64; 9]) -> [f64; 9] {
++    [
++        a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
++        a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
++        a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
++        a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
++        a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
++        a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
++        a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
++        a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
++        a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
++    ]
++}
++
++fn warp_normalized(a: [f64; 9]) -> [f64; 9] {
++    if a[8] == 0.0 { return a; }
++    let k = 1.0 / a[8];
++    [a[0] * k, a[1] * k, a[2] * k, a[3] * k, a[4] * k, a[5] * k, a[6] * k, a[7] * k, 1.0]
++}
++
++// std.media.stabilize.pixel_matrix: output pixel centres -> source pixel centres.
++fn warp_pixel_matrix(w: &[f64; 9], sw: usize, sh: usize, width: usize, height: usize) -> [f64; 9] {
++    let dh = 0.5 * height as f64;
++    let to_norm = [1.0 / dh, 0.0, (0.5 - 0.5 * width as f64) / dh, 0.0, 1.0 / dh, (0.5 - 0.5 * height as f64) / dh,
++        0.0, 0.0, 1.0];
++    let half = 0.5 * sh as f64;
++    let to_pixels = [half, 0.0, 0.5 * sw as f64 - 0.5, 0.0, half, half - 0.5, 0.0, 0.0, 1.0];
++    warp_normalized(warp_multiply(&to_pixels, &warp_multiply(w, &to_norm)))
++}
++
++fn warp_is_identity(m: &[f64; 9]) -> bool {
++    *m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
++}
++
++/// Warp the fitted picture rectangle (left, top, pw x ph) of a w-wide straight RGBA f32 canvas in place
++/// of a copy: std.media.stabilize.warp_rgba_f32 with Border.Inside on the picture, bars untouched.
++fn warp_picture(canvas: &[f32], w: usize, left: usize, top: usize, pw: usize, ph: usize, m: &[f64; 9]) -> Vec<f32> {
++    let mut out = canvas.to_vec();
++    if warp_is_identity(m) || pw == 0 || ph == 0 { return out; }
++    let p = warp_pixel_matrix(m, pw, ph, pw, ph);
++    let q: [f32; 9] = [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32, p[4] as f32, p[5] as f32,
++        p[6] as f32, p[7] as f32, p[8] as f32];
++    let iw = pw as i32;
++    let ih = ph as i32;
++    for y in 0..ph {
++        let yf = y as f32;
++        for x in 0..pw {
++            let xf = x as f32;
++            let den: f32 = q[6] * xf + q[7] * yf + q[8];
++            let sx: f32 = (q[0] * xf + q[1] * yf + q[2]) / den;
++            let sy: f32 = (q[3] * xf + q[4] * yf + q[5]) / den;
++            let fx0 = sx.floor();
++            let fy0 = sy.floor();
++            let wx: f32 = sx - fx0;
++            let wy: f32 = sy - fy0;
++            let finite = sx.is_finite() && sy.is_finite() && sx > -1.0e6 && sx < 1.0e6 && sy > -1.0e6 && sy < 1.0e6;
++            let (x0, y0) = if finite { (fx0 as i32, fy0 as i32) } else { (-2, -2) };
++            for c in 0..4usize {
++                let mut acc: f32 = 0.0;
++                for tap in 0..4i32 {
++                    let dx = tap % 2;
++                    let dy = tap / 2;
++                    let cx = (x0 + dx).clamp(0, iw - 1) as usize;
++                    let cy = (y0 + dy).clamp(0, ih - 1) as usize;
++                    let txw: f32 = if dx == 1 { wx } else { 1.0 - wx };
++                    let tyw: f32 = if dy == 1 { wy } else { 1.0 - wy };
++                    let v = canvas[((top + cy) * w + left + cx) * 4 + c];
++                    acc = acc + txw * tyw * v;
++                }
++                out[((top + y) * w + left + x) * 4 + c] = acc;
++            }
++        }
++    }
++    out
++}
++
++// Compound Stabilize: `STABGROUP <m00,...,m22> <current> <out>`. The planner owns the
++// analysis and supplies the per-frame matrix; the worker applies lane F's warp to
++// the canvas-sized completed group picture (FLOATDIM file or GPUDIM snapshot).
++// The output is a snapshot sink or an FP32 file. No estimator runs here.
++fn stab_group_input(gpu: &ffi::Gpu, token: &str, w: usize, h: usize) -> Option<Vec<f32>> {
++    if token.starts_with("GPUDIM:") {
++        let (epoch, id, _) = snapshot_token(token)?;
++        let (data, sw, sh) = gpu.picture_read(epoch, id)?;
++        if sw != w || sh != h { eprintln!("[GA_VIDEO_NESTED_PROTOCOL] STABGROUP picture size differs from canvas"); return None; }
++        return Some(data);
++    }
++    let rest = match token.strip_prefix("FLOATDIM:") { Some(v) => v, None => { eprintln!("[GA_VIDEO_NESTED_PROTOCOL] Invalid STABGROUP picture"); return None; } };
++    let mut f = rest.splitn(3, ':');
++    let dims = (f.next().and_then(|v| v.parse::<usize>().ok()), f.next().and_then(|v| v.parse::<usize>().ok()), f.next());
++    let (fw, fh, file) = match dims { (Some(a), Some(b), Some(c)) if !c.is_empty() => (a, b, c), _ => { eprintln!("[GA_VIDEO_NESTED_PROTOCOL] Invalid STABGROUP picture"); return None; } };
++    if fw != w || fh != h { eprintln!("[GA_VIDEO_NESTED_PROTOCOL] STABGROUP picture size differs from canvas"); return None; }
++    let bytes = match std::fs::read(file) { Ok(b) => b, Err(_) => { eprintln!("[GA_VIDEO_NESTED_SOURCE] Cannot open STABGROUP picture"); return None; } };
++    if bytes.len() != w * h * 16 { eprintln!("[GA_VIDEO_NESTED_SOURCE] STABGROUP picture size mismatch"); return None; }
++    let samples: Vec<f32> = bytes.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().unwrap())).collect();
++    if samples.iter().enumerate().any(|(i, x)| !x.is_finite() || (i % 4 == 3 && !(0.0..=1.0).contains(x))) {
++        eprintln!("[GA_VIDEO_NESTED_SOURCE] Invalid straight RGBA group sample"); return None;
++    }
++    Some(samples)
++}
++
++fn stab_group(gpu: &ffi::Gpu, line: &str) -> Option<String> {
++    let f: Vec<&str> = line.split_whitespace().collect();
++    let protocol = || eprintln!("[GA_VIDEO_NESTED_PROTOCOL] Invalid STABGROUP descriptor");
++    if f.len() != 4 || !gpu.compound() { protocol(); return None; }
++    let m = match warp_parse(f[1]) { Some(m) => m, None => { protocol(); return None; } };
++    let (w, h) = (ffi::width(), ffi::height());
++    let current = stab_group_input(gpu, &dec_path(f[2]), w, h)?;
++    let out = dec_path(f[3]);
++    let picture = warp_picture(&current, w, 0, 0, w, h, &m);
++    if picture.iter().enumerate().any(|(i, x)| !x.is_finite() || (i % 4 == 3 && !(0.0..=1.0).contains(x))) {
++        eprintln!("[GA_VIDEO_NESTED_SOURCE] STABGROUP produced an invalid straight RGBA sample"); return None;
++    }
++    if snapshot_input(&out) {
++        return match snapshot_token(&out) {
++            Some((epoch, id, 0)) if epoch == gpu.picture_epoch() =>
++                (gpu.out_upload(&picture) && gpu.picture_store(epoch, id, false)).then_some(out),
++            _ => { protocol(); None }
++        };
++    }
++    if out.is_empty() || out == "-" { protocol(); return None; }
++    let mut bytes = Vec::new();
++    if bytes.try_reserve_exact(picture.len() * 4).is_err() { eprintln!("[GA_VIDEO_NESTED_CAPACITY] STABGROUP output allocation failed"); return None; }
++    for sample in picture { bytes.extend_from_slice(&sample.to_le_bytes()); }
++    if std::fs::write(&out, bytes).is_err() { eprintln!("[GA_VIDEO_NESTED_SCRATCH] Cannot write STABGROUP picture"); return None; }
++    Some(out)
++}
++
++fn warped_frame(
++    decoders: &mut HashMap<String, ffi::Decoder>,
++    path: &str,
++    frame: i32,
++    m: &[f64; 9],
++) -> Option<Vec<f32>> {
++    let current = decode_cached(decoders, path, frame)?;
++    let w = ffi::width();
++    let h = ffi::height();
++    let (left, top, pw, ph) = decoders.get(path)?.fitted_rect(w, h)?;
++    Some(warp_picture(&current, w, left, top, pw, ph, m))
  }
  
  fn stabilized_frame(
-@@ -2600,7 +4282,7 @@ fn stabilized_frame(
+@@ -2600,7 +4794,7 @@ fn stabilized_frame(
      path: &str,
      frame: i32,
      strength: f32,
@@ -6323,7 +7694,7 @@ index c987aa3..722b308 100644
      let current = decode_cached(decoders, path, frame)?;
      if strength <= 0.0 { return Some(current); }
      let mut sum_x = 0i32;
-@@ -2629,9 +4311,9 @@ fn stabilized_frame(
+@@ -2629,9 +4823,9 @@ fn stabilized_frame(
      let shift_x = (strength * sum_x as f32 / divisor).round() as i32;
      let shift_y = (strength * sum_y as f32 / divisor).round() as i32;
      if shift_x == 0 && shift_y == 0 { return Some(current); }
@@ -6336,7 +7707,7 @@ index c987aa3..722b308 100644
      for y in 0..h {
          let sy = y - shift_y;
          if sy < 0 || sy >= h { continue; }
-@@ -2662,6 +4344,71 @@ fn stabilized_frame(
+@@ -2662,6 +4856,71 @@ fn stabilized_frame(
  ///
  /// IDENTITY: a project with no titles never sends a `RAW:` path, so this routes every frame through
  /// `decode_cached` exactly as before — byte-identical to the pre-P5 engine.
@@ -6408,7 +7779,7 @@ index c987aa3..722b308 100644
  fn upload_slot(
      gpu: &ffi::Gpu,
      decoders: &mut HashMap<String, ffi::Decoder>,
-@@ -2669,28 +4416,61 @@ fn upload_slot(
+@@ -2669,29 +4928,70 @@ fn upload_slot(
      path: &str,
      frame: i32,
  ) -> bool {
@@ -6455,7 +7826,8 @@ index c987aa3..722b308 100644
              }
          }
      } else {
-+        if !path.starts_with("STAB:") {
+-        let decoded = if let Some(spec) = path.strip_prefix("STAB:") {
++        if !path.starts_with("STAB:") && !path.starts_with("WARP:") {
 +            if !decoders.contains_key(path) {
 +                let Some(decoder) = ffi::Decoder::open(path) else {
 +                    if gpu.compound() { eprintln!("[GA_VIDEO_NESTED_SOURCE] Cannot open compound picture media"); }
@@ -6475,10 +7847,19 @@ index c987aa3..722b308 100644
 +            if gpu.compound() { eprintln!("[GA_VIDEO_NESTED_SOURCE] Cannot decode compound picture media frame"); }
 +            return false;
 +        }
-         let decoded = if let Some(spec) = path.strip_prefix("STAB:") {
++        let decoded = if let Some(spec) = path.strip_prefix("WARP:") {
++            match spec.split_once(':') {
++                Some((matrix, source)) => match warp_parse(matrix) {
++                    Some(m) => warped_frame(decoders, source, frame, &m),
++                    None => { eprintln!("[GA_VIDEO_STABILIZE_PROTOCOL] Invalid WARP matrix"); None }
++                },
++                None => { eprintln!("[GA_VIDEO_STABILIZE_PROTOCOL] Invalid WARP token"); None }
++            }
++        } else if let Some(spec) = path.strip_prefix("STAB:") {
              match spec.split_once(':') {
                  Some((amount, source)) => match amount.parse::<f32>() {
-@@ -2703,11 +4483,11 @@ fn upload_slot(
+                     Ok(value) if value.is_finite() && (0.0..=1.0).contains(&value) =>
+@@ -2703,11 +5003,11 @@ fn upload_slot(
          } else { decode_cached(decoders, path, frame) };
          match decoded {
              Some(rgba) => {
@@ -6492,7 +7873,7 @@ index c987aa3..722b308 100644
                  false
              }
          }
-@@ -2718,13 +4498,13 @@ fn upload_slot(
+@@ -2718,13 +5018,13 @@ fn upload_slot(
  fn compose(base: &str, over: &str) -> Option<Vec<u8>> {
      let gpu = ffi::Gpu::init()?;
      let mut b = ffi::Decoder::open(base)?;
@@ -6508,10 +7889,50 @@ index c987aa3..722b308 100644
                  gpu.upload(1, &ov);
                  has_over = true;
              }
-@@ -2740,5 +4520,5 @@ fn compose(base: &str, over: &str) -> Option<Vec<u8>> {
+@@ -2740,5 +5040,45 @@ fn compose(base: &str, over: &str) -> Option<Vec<u8>> {
  /// CPU/FFmpeg-only fallback: just the decoded base frame.
  fn decode_only(base: &str) -> Option<Vec<u8>> {
      let mut b = ffi::Decoder::open(base)?;
 -    b.decode_rgba(60, ffi::GVW, ffi::GVH)
 +    b.decode_rgba(60, ffi::width(), ffi::height())
++}
++
++#[cfg(test)]
++mod warp_tests {
++    // Writes warp_picture results for fixed canvases and matrices (decimal literals, so AIR parses the same f64)
++    // to $GENESIS_WARP_TEST_OUT/<case>.f32 for the lane F AIR comparison (std.media.stabilize.warp_rgba_f32).
++    fn canvas(w: usize, h: usize) -> Vec<f32> {
++        (0..w * h * 4).map(|i| {
++            let p = i / 4;
++            let (x, y, c) = (p % w, p / w, i % 4);
++            ((x * 7 + y * 13 + c * 5) % 256) as f32 / 255.0
++        }).collect()
++    }
++
++    const MATRICES: [[f64; 9]; 4] = [
++        [1.0, 0.0, 0.00137, 0.0, 1.0, -0.00291, 0.0, 0.0, 1.0],
++        [0.9312, -0.02894, 0.0102, 0.02894, 0.9312, -0.0065, 0.0, 0.0, 1.0],
++        [0.9181, 0.0109, 0.0182, -0.0082, 0.9045, -0.0118, 0.0191, -0.0155, 1.0],
++        [0.98, -0.199, 0.53, 0.199, 0.98, 0.25, 0.0, 0.0, 1.0],
++    ];
++
++    #[test]
++    fn warp_picture_cases() {
++        let Ok(dir) = std::env::var("GENESIS_WARP_TEST_OUT") else { return; };
++        let (w, h) = (333usize, 187usize);
++        let source = canvas(w, h);
++        for (k, m) in MATRICES.iter().enumerate() {
++            // Whole canvas, and a letterboxed picture rectangle (left 21, top 9, 291 x 169).
++            for (name, left, top, pw, ph) in [("full", 0, 0, w, h), ("rect", 21, 9, 291, 169)] {
++                let out = super::warp_picture(&source, w, left, top, pw, ph, m);
++                let mut bytes = Vec::with_capacity(out.len() * 4);
++                for v in &out { bytes.extend_from_slice(&v.to_le_bytes()); }
++                std::fs::write(format!("{dir}/{name}-{k}.f32"), bytes).unwrap();
++            }
++        }
++        let parsed = super::warp_parse("1,0,0.00137,0,1,-0.00291,0,0,1").unwrap();
++        assert_eq!(parsed, MATRICES[0]);
++        assert!(super::warp_parse("1,0,0,0,1,0,0,0").is_none());
++        assert!(super::warp_parse("1,0,0,0,1,0,0,0,inf").is_none());
++    }
  }
