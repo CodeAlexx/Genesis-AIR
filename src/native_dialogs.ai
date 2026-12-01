@@ -1,10 +1,15 @@
 // Typed AIR boundary for the optional native dialog provider. The package name
 // is host-neutral; each platform can supply its own small C ABI implementation.
+// Windows uses the air-native-dialogs COM provider. Other hosts use the desktop's own
+// chooser through zenity (std.ui.desktop) when it is installed; when it cannot run the
+// call reports an error and the caller keeps its keyboard path prompt.
 module genesis.native_dialogs
 
 import std.cabi as foreign
 import std.text as text
 import std.json as json
+import std.system as system
+import std.ui.desktop as desktop
 
 // Decode the bounded provider response without delimiter-dependent path splitting.
 pub fn decode_paths(reply: str) -> result<option<array<string>>,Error> effects {alloc} {
@@ -55,6 +60,82 @@ pub fn open_multiple(folder: str, title: str, filters: str) -> result<option<arr
 
 pub type Error = struct { message: string }
 
+fn desktop_chooser() -> bool effects {alloc,env} { not str.eq(str.view(system.platform()), "windows") }
+
+// `label\tpattern;pattern` rows separated by newlines, as the Windows provider takes them.
+fn zenity_filters(argv: ref<array<string>>, filters: str) -> unit effects {alloc} {
+  var lines: array<string> = text.split(filters, "\n")
+  var i: u64 = 0
+  loop {
+    if i >= array.len(lines) { break }
+    var parts: array<string> = text.split(str.view(array.borrow(lines, i)), "\t")
+    i = i + 1
+    if array.len(parts) < 2 { continue }
+    var option_text: string = text.concat("--file-filter=", str.view(array.borrow(parts, 0)))
+    var patterns: array<string> = text.split(str.view(array.borrow(parts, 1)), ";")
+    var k: u64 = 0
+    loop {
+      if k >= array.len(patterns) { break }
+      let separator: str = if k == 0 { " | " } else { " " }
+      option_text = text.concat(str.view(option_text), str.view(text.concat(separator, str.view(array.borrow(patterns, k)))))
+      k = k + 1
+    }
+    array.push(argv, option_text)
+  }
+  ()
+}
+
+// mode 0 open, 1 save, 2 folder. none: zenity cannot run here (the caller reports it);
+// ok(none): the person cancelled.
+fn zenity_pick(mode: u64, folder: str, title: str, filters: str, name: str)
+    -> option<result<option<string>,Error>> effects {alloc,env,fs.meta,fs.read,fs.write,process,time} {
+  var argv: array<string> = ["zenity", "--file-selection"]
+  if mode == 1 { array.push(argv, text.copy("--save"))
+    array.push(argv, text.copy("--confirm-overwrite")) }
+  if mode == 2 { array.push(argv, text.copy("--directory")) }
+  array.push(argv, text.concat("--title=", title))
+  if str.len(folder) > 0 {
+    var start: string = text.copy(folder)
+    if not text.ends_with(folder, "/") { start = text.concat(str.view(start), "/") }
+    if mode == 1 { start = text.concat(str.view(start), name) }
+    array.push(argv, text.concat("--filename=", str.view(start)))
+  } else if mode == 1 and str.len(name) > 0 { array.push(argv, text.concat("--filename=", name)) }
+  if mode != 2 { zenity_filters(argv, filters) }
+  let root: string = text.concat(str.view(system.temp_directory()),
+    str.view(text.concat("/genesis-dialog-", str.view(string.from_int(cast.wrap(time.monotonic_ns()))))))
+  let request: desktop.Request = desktop.Request {tag: 0, dialect: desktop.Dialect.Zenity, argv: argv,
+    root: root, provider: text.copy("zenity"), trim: true}
+  var landed: desktop.Landed = desktop.land(desktop.run(request))
+  if desktop.unsupported(landed) { return option.none() }
+  if desktop.declined(landed) { return option.some(result.ok(option.none())) }
+  if not desktop.chose(landed) {
+    return option.some(result.err(Error {message: text.copy(str.view(struct.borrow(landed, field=message)))}))
+  }
+  let chosen: string = text.trim(str.view(struct.borrow(landed, field=value)))
+  if str.len(str.view(chosen)) == 0 { return option.some(result.ok(option.none())) }
+  option.some(result.ok(option.some(chosen)))
+}
+
+fn desktop_pick(mode: u64, folder: str, title: str, filters: str, name: str, extension: str)
+    -> result<option<string>,Error> effects {alloc,env,fs.meta,fs.read,fs.write,process,time} {
+  match zenity_pick(mode, folder, title, filters, name) {
+    none => result.err(Error {message: text.copy("No desktop file chooser (zenity) is available")}),
+    some(answer) => match answer {
+      ok(chosen) => match chosen {
+        some(file) => {
+          // The Windows save dialog appends the default extension; zenity does not.
+          if mode == 1 and str.len(extension) != 0 and not text.ends_with(str.view(file), str.view(text.concat(".", extension))) {
+            return result.ok(option.some(text.concat(str.view(file), str.view(text.concat(".", extension)))))
+          }
+          result.ok(option.some(file))
+        },
+        none => result.ok(option.none()),
+      },
+      err(problem) => result.err(problem),
+    },
+  }
+}
+
 pub fn message(problem: ref<Error>) -> string effects {alloc} {
   text.copy(struct.borrow(problem, field=message))
 }
@@ -74,7 +155,8 @@ fn call_open(library: ref<CAbiLibrary>, folder: str, title: str, filters: str)
   cabi.call(library, folder, title, filters, symbol="air_native_open_file", max_bytes=32768)
 }
 
-pub fn folder(initial: str) -> result<option<string>,Error> effects {alloc,ffi} {
+pub fn folder(initial: str) -> result<option<string>,Error> effects {alloc,env,ffi,fs.meta,fs.read,fs.write,process,time} {
+  if desktop_chooser() { return desktop_pick(2, initial, "Choose a folder", "", "", "") }
   var library: CAbiLibrary = match foreign.open_package("air-native-dialogs") {
     ok(value) => value,
     err(problem) => {
@@ -96,7 +178,8 @@ pub fn folder(initial: str) -> result<option<string>,Error> effects {alloc,ffi} 
   result.ok(option.some(selected))
 }
 
-pub fn save(folder: str, name: str, title: str, filters: str, extension: str) -> result<option<string>,Error> effects {alloc,ffi} {
+pub fn save(folder: str, name: str, title: str, filters: str, extension: str) -> result<option<string>,Error> effects {alloc,env,ffi,fs.meta,fs.read,fs.write,process,time} {
+  if desktop_chooser() { return desktop_pick(1, folder, title, filters, name, extension) }
   var library: CAbiLibrary = match foreign.open_package("air-native-dialogs") {
     ok(value) => value,
     err(problem) => {
@@ -118,7 +201,8 @@ pub fn save(folder: str, name: str, title: str, filters: str, extension: str) ->
   result.ok(option.some(selected))
 }
 
-pub fn open(folder: str, title: str, filters: str) -> result<option<string>,Error> effects {alloc,ffi} {
+pub fn open(folder: str, title: str, filters: str) -> result<option<string>,Error> effects {alloc,env,ffi,fs.meta,fs.read,fs.write,process,time} {
+  if desktop_chooser() { return desktop_pick(0, folder, title, filters, "", "") }
   var library: CAbiLibrary = match foreign.open_package("air-native-dialogs") {
     ok(value) => value,
     err(problem) => {

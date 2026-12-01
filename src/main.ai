@@ -224,7 +224,7 @@ fn build_demo(state: ref<app.App>) -> unit effects {alloc, fs.meta, fs.read, fs.
 // The windowed application. One repaint per input burst; the document is the only state,
 // so a repaint always shows exactly what the last command did.
 // The native picker preserves Unicode paths and returns an empty path on Cancel.
-fn choose_file(title: str, save: bool, suggested: str) -> option<string> effects {alloc, ffi} {
+fn choose_file(title: str, save: bool, suggested: str) -> option<string> effects {alloc, env, ffi, fs.meta, fs.read, fs.write, process, time} {
   let project: bool = str.eq(title, "Open project") or str.eq(title, "Save project") or str.eq(title, "Recover project")
   let filters: str = if project { "Genesis project (*.air)\t*.air" }
     else if save { "Video (*.mp4;*.mov;*.mkv)\t*.mp4;*.mov;*.mkv" }

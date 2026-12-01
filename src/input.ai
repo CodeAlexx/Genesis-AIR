@@ -1292,8 +1292,11 @@ fn ui_size_message(state: ref<app.App>) -> string effects {alloc} {
   message
 }
 
-pub fn key(state: ref<app.App>, code: u32, control: bool,
+pub fn key(state: ref<app.App>, raw: u32, control: bool,
            shift: bool) -> string effects {alloc, fs.meta, fs.read, fs.write, process, time} {
+  // Key codes are X keysyms. X11 reports Shift+letter as the uppercase keysym while the Windows
+  // adapter reports the lowercase one; fold once so Ctrl+Shift+S, Ctrl+Shift+Z... match on both.
+  let code: u32 = widgets.letter(raw)
   if session.modal(state) {
     if code == widgets.key_escape() { return session.cancel(state) }
     if code == widgets.key_tab() or code == widgets.key_left() or code == widgets.key_right() {
