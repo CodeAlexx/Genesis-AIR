@@ -949,12 +949,15 @@ pub fn transition_problem(doc:ref<editor.Document>,track:u64,center:i64,duration
       return string.copy("[GA_TRANSITION_OVERLAP] Transition windows may not overlap on one track")
     }
   }
-  if not (if upper_composition {timeline_media.transition_upper_edits_supported(doc,b)}
+  // A bottom seam whose side places, keys or blends its picture is rendered by
+  // per-side composition against a transparent lower picture, like an upper seam.
+  let composed:bool=upper_composition or timeline_media.transition_sides_composed(doc,a,b)
+  if not (if composed {timeline_media.transition_upper_edits_supported(doc,b)}
       else {timeline_media.transition_incoming_edits_supported(doc,b)}) {
     return string.copy("[GA_TRANSITION_INCOMING] The incoming clip uses an unsupported transition edit")
   }
-  if upper_composition and not timeline_media.transition_upper_edits_supported(doc,a) {
-    return string.copy("[GA_TRANSITION_OUTGOING] The outgoing upper clip uses an unsupported composition edit")
+  if composed and not timeline_media.transition_upper_edits_supported(doc,a) {
+    return string.copy("[GA_TRANSITION_OUTGOING] The outgoing clip uses an unsupported composition edit")
   }
   string.new()
 }

@@ -275,7 +275,7 @@ fn apply_filter(doc: ref<editor.Document>, clip: editor.Clip, values: ref<array<
   } else if str.eq(str.view(kind), "blur") and not overlay {
     put_f(values, 35, filter_value(doc, clip, filter, str.view(kind), frame, "radius", 0.0))
   } else if str.eq(str.view(kind), "grain") and not overlay {
-    put_f(values, 72, filter_value(doc, clip, filter, str.view(kind), frame, "amount", 0.0))
+    put_f(values, 72, filter_value(doc, clip, filter, str.view(kind), frame, "amount", 0.2))
   } else if str.eq(str.view(kind), "hue") and not overlay {
     put_f(values, 51, filter_value(doc, clip, filter, str.view(kind), frame, "shift", 0.0))
   } else if str.eq(str.view(kind), "gamma") and not overlay {
@@ -310,7 +310,8 @@ fn apply_filter(doc: ref<editor.Document>, clip: editor.Clip, values: ref<array<
   } else if str.eq(str.view(kind), "rotate") and not overlay {
     put_f(values, 33, filter_value(doc, clip, filter, str.view(kind), frame, "angle", 0.0))
   } else if str.eq(str.view(kind), "flip") and not overlay {
-    put(values, 49, if filter_value(doc, clip, filter, str.view(kind), frame, "vertical", 0.0) >= 0.5 { "2" } else { "0" })
+    // Flip always mirrors the picture; the Vertical switch selects the axis.
+    put(values, 49, if filter_value(doc, clip, filter, str.view(kind), frame, "vertical", 0.0) >= 0.5 { "2" } else { "1" })
   } else if str.eq(str.view(kind), "mirror") and not overlay {
     put(values, 93, if filter_value(doc, clip, filter, str.view(kind), frame, "horizontal", 1.0) >= 0.5 { "1" } else { "0" })
   } else if (str.eq(str.view(kind), "invert") or str.eq(str.view(kind), "sepia") or
@@ -492,8 +493,8 @@ pub fn key_supported(param: str) -> bool effects {alloc} {
   false
 }
 
-// Overlay-only controls need a lower picture at this timeline frame. An incoming
-// transition side is prepared independently and cannot use these composition fields.
+// Overlay-only controls need a lower picture at this timeline frame, or a
+// transition side that is composed against its (possibly transparent) lower lane.
 pub fn key_layer_supported(doc: ref<editor.Document>, clip: editor.Clip, kind: str,
                            frame: i64) -> bool effects {alloc} {
   if not str.eq(kind,"blend") and not str.eq(kind,"size_position") and
@@ -509,7 +510,8 @@ pub fn key_layer_supported(doc: ref<editor.Document>, clip: editor.Clip, kind: s
         some(id)=>{
           if track == clip.track {
             let transition:editor.Transition=option.unwrap(editor.transition(doc,id))
-            if not lower and not transition_lower_span(doc,transition) { return false }
+            // Bottom seams compose a side carrying these controls against a
+            // transparent lower picture, so either side may animate them.
             match transition_pair(doc,track,transition.center) {
               none=>{return false},some(pair)=>{
                 return pair.outgoing.id==clip.id or pair.incoming.id==clip.id
@@ -1256,6 +1258,22 @@ fn clip_needs_alpha_composition(doc:ref<editor.Document>,clip:editor.Clip) -> bo
   at=at+1}
   false
 }
+// Either side of the seam needs straight-alpha composition (Blend, Size &
+// Position or Chroma key). Such a side cannot be prepared as an opaque incoming
+// picture for the single-pass transition kernel.
+pub fn transition_sides_composed(doc:ref<editor.Document>,outgoing:editor.Clip,incoming:editor.Clip)
+    -> bool effects {alloc} {
+  clip_needs_alpha_composition(doc,outgoing) or clip_needs_alpha_composition(doc,incoming)
+}
+fn base_seam_composed(doc:ref<editor.Document>,track:u64,frame:i64) -> bool effects {alloc} {
+  match picture_transition_at(doc,track,frame) {none=>false,some(id)=>{
+    match editor.transition(doc,id) {none=>false,some(transition)=>{
+      match transition_pair(doc,track,transition.center) {none=>false,some(pair)=>{
+        transition_sides_composed(doc,pair.outgoing,pair.incoming)
+      },}
+    },}
+  },}
+}
 fn upper_transition_requested(doc:ref<editor.Document>,frame:i64) -> bool effects {alloc} {
   var lower:bool=false
   var lanes:array<u64> =editor_view.lanes(doc,doc.active)
@@ -1270,6 +1288,9 @@ fn upper_transition_requested(doc:ref<editor.Document>,frame:i64) -> bool effect
         if not lower and clip_needs_alpha_composition(doc,clip) {
           match picture_transition_at(doc,track,frame) {none=>{return true},some(_)=>{},}
         }
+        // A bottom seam whose side places, keys or blends its picture uses the
+        // same per-side composition against a transparent lower picture.
+        if not lower and base_seam_composed(doc,track,frame) {return true}
         lower=true
       },}
     }
@@ -1327,7 +1348,8 @@ fn upper_transition_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
   var lines:array<string> =array.new()
   var layer:u64=0
   let transparent_first:bool=upper_lane_at(doc,first.track,frame) or
-    (clip_needs_alpha_composition(doc,first) and match picture_transition_at(doc,first.track,frame) {none=>true,some(_)=>false,})
+    (clip_needs_alpha_composition(doc,first) and match picture_transition_at(doc,first.track,frame) {none=>true,some(_)=>false,}) or
+    base_seam_composed(doc,first.track,frame)
   if transparent_first {
     var clear:array<string> =neutral()
     put(clear,107,"1")
