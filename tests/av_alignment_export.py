@@ -66,8 +66,12 @@ def main():
         run([binary, "probe", source_dir / "sync-source.mkv", root / f"ui-{tag}.png", project], env)
         doc = json.loads(project.read_text(encoding="utf-8"))
         doc["sequences"][0].update(width=320, height=180, fps=num / den)
-        linked = [c for c in doc["clips"]]
-        expect(len(linked) == 2 and len({c["group"] for c in linked}) == 1, f"probe made linked V1/A1 clips {linked}")
+        # Linked V1 picture / A1 sound for the whole source (probe makes one short preview clip).
+        frames = doc["sources"][0]["frames"]
+        audio_track = next(t["id"] for t in doc["tracks"] if t["kind"] == 1 and t["name"] == "A1")
+        video = dict(doc["clips"][0], source_in=0, start=0, length=frames, streams=1, group=99)
+        doc["clips"] = [video, dict(video, id=doc["next_id"], track=audio_track, streams=2)]
+        doc["next_id"] += 1
         for trim in (0, 7):
             edited = json.loads(json.dumps(doc))
             for clip in edited["clips"]:
@@ -82,6 +86,10 @@ def main():
                 video = {r[5] for r in rows}
                 audio = {r[6] for r in rows}
                 av = sorted({float(r[8]) for r in rows if r[8] != "-"})
+                if "-" in video or "-" in audio:
+                    expect(False, f"{output.name}: events missing: {summary}")
+                    print(f"{output.name}: {summary}", flush=True)
+                    continue
                 expect(f"matched {args.events} missing_flash 0 missing_beep 0 extra_flash 0 extra_beep 0" in done.stdout,
                        f"{output.name}: {summary}")
                 shift_samples = trim * 48000 * den / num
