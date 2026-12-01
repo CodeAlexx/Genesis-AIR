@@ -346,7 +346,9 @@ View selects the shared palettes. Titles and captions use installed TrueType fac
 the bundled Noto Sans JP fallback. `GENESIS_FONT` lists additional title faces, separated
 by semicolons on Windows and colons on Unix. Add, Open, Save as, Export and Relink use
 native Windows file pickers. On Linux they use `zenity` when available, with a keyboard
-path prompt as fallback.
+path prompt as fallback. On Linux (X11) the window also takes dropped files (XDND) and pastes
+the clipboard with Ctrl+V / Shift+Insert into prompts and text fields, as on Windows, and a
+`genesis-gcompose` beside `genesis-air` is found first. Linux audio output is not yet available.
 
 Export uses the sequence dimensions and rate, including fractional rates; a 4K sequence
 is composed at 3840x2160 rather than an enlarged preview. File offers these profiles:
