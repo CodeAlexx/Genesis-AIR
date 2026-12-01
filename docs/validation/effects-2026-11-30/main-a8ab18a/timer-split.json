@@ -1,0 +1,28 @@
+{
+  "schema": "genesis.timer_split.v1",
+  "passed": true,
+  "binary_sha256": "5b3d4057719fe38e8065b66fb2e136881cc4d2a1e7348d486f3a9f18ad16892b",
+  "split_message": "split",
+  "right_origin": [
+    9
+  ],
+  "frames_identical": true,
+  "max_difference": 0,
+  "restart_changed_frames": [
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23
+  ]
+}

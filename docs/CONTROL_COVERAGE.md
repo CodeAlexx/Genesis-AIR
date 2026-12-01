@@ -1587,6 +1587,20 @@ Linux compositor build (`gcompose` 5e26dc2 + the f38dcb8 Windows patch, SHA-256
 `6d351f64…`), private display `:94`. These are shared-model, compositor and Linux
 window receipts; they do not qualify the Windows Direct2D/native-audio build.
 
+Rebased on 2026-12-01 onto lane A's AIR-main pin (Genesis a8ab18a) and merged with
+lane F's current branch (7c08454: header v2, plan cache, background Analyze); built
+with AIR main 709a25393's stdlib + AIR `work/gen-D` 6906157cb + lane F's
+`std.media.stabilize` (`work/gen-F` 2cf238409) and the `~/AIR/build-release` compiler
+(f2c12bbbd). The rebuilt app `5b3d4057…` repeats every gate of this section with
+the same counts and bounds: harness wire 1466, pixels 210, order 48, curves 646;
+bottom seams 33 cases / 792 frames (max 3) + 27 previews; compound sides 22 / 528
+(max 2); upper transitions 408 frames (max 1) + 6 previews; PiP rotation 7; filter
+order; compound Stabilize (now through `matrix_cached`) and Timer Split with
+identical numbers; model tests transition_controls 12/248, picture_memory 6/27,
+editor_trim 7/33376, window_cache 14/2756, clip_clipboard 11/60,
+audio_tail_context 8/476, stabilize_plan 6/25; the Linux window pass below.
+Receipts: `docs/validation/effects-2026-11-30/main-a8ab18a/`.
+
 ### Independent parameter harness
 
 `tests/effect_params.py` walks the filter library and every parameter exactly as
@@ -1681,7 +1695,8 @@ An analyzed Stabilize on a compound clip now renders. Lane F's analysis
 (`genesis-air stabilize`, `genesis.stabilize.matrix`) measures the rendered group
 pictures and stores the motion with the filter; the planner asks it for the
 child-sequence frame's 3x3 warp (output -> source, normalized picture coordinates)
-and emits `STABGROUP <m00,...,m22> <group> <out>` after the child plan, so the
+(`matrix_cached`, with the render cache's plan cache) and emits
+`STABGROUP <m00,...,m22> <group> <out>` after the child plan, so the
 parent reads the warped group picture. Strength (keyable) scales the warp; an
 identity warp (Strength 0, or a still frame) emits no pass. The worker half
 (`work/D-worker` 9fe93fc on lane F's WARP commit 58db731) only applies the
@@ -1779,7 +1794,8 @@ edges of the fixture (an ambiguous sample, not a render error). Run f2 passed al
 17 steps with the points moved inside the quadrants and the flatness rule above;
 its seam measurement compared the four-channel reference against RGB and then took
 the panel colour band for the picture surface. Run f3 detects the surface by its
-black extent and passes. Mask Feather was replaced by Mask Invert in the window
+black extent and passes; the rebased app `5b3d4057…` repeats it with the same
+numbers (`main-a8ab18a/interactive.json`). Mask Feather was replaced by Mask Invert in the window
 pass: every feathered point has a ramp of 32 codes per 9 pixels, so no point is
 comparable at monitor scale; Feather keeps its master/preview harness receipts.
 Screens: `interactive-f3/screens/*.png` (viewed: rotate, vignette, mask invert, crop

@@ -1,0 +1,168 @@
+{
+  "schema": "genesis.compound_transition_sides.v1",
+  "passed": true,
+  "binary_sha256": "5b3d4057719fe38e8065b66fb2e136881cc4d2a1e7348d486f3a9f18ad16892b",
+  "worker_sha256": "6d351f64571b4c8a2e63c57516e99136019c47fd21d7372e6509e7ac8f6a57c9",
+  "cases": [
+    {
+      "seam": "bottom",
+      "kind": "crossfade",
+      "maximum_error": 1,
+      "shifted_progress_control": 39,
+      "movie_sha256": "e5c5b9606dfeca240865a0c0d43f6cb7e8501dbb92d9de545beb8caaee57e64f"
+    },
+    {
+      "seam": "bottom",
+      "kind": "wipe_lr",
+      "maximum_error": 2,
+      "shifted_progress_control": 56,
+      "movie_sha256": "20e34afe478e3d940a7908cb994d3eb498093860be78f9b67cd7bd31e8ee03ff"
+    },
+    {
+      "seam": "bottom",
+      "kind": "wipe_rl",
+      "maximum_error": 1,
+      "shifted_progress_control": 56,
+      "movie_sha256": "99568431ca5e1788eac673c9b29e6c30ab706a6c5b06d694c875bb545cf85dea"
+    },
+    {
+      "seam": "bottom",
+      "kind": "wipe_up",
+      "maximum_error": 1,
+      "shifted_progress_control": 53,
+      "movie_sha256": "704807079995f095f40a74a1e8315a789294d0af7d1a2b31fe302ef538d3d847"
+    },
+    {
+      "seam": "bottom",
+      "kind": "wipe_down",
+      "maximum_error": 1,
+      "shifted_progress_control": 52,
+      "movie_sha256": "853e8cd5d9aa1537c1357d1a97ae995816844c54ed316501c853ee110ab9d695"
+    },
+    {
+      "seam": "bottom",
+      "kind": "slide_lr",
+      "maximum_error": 1,
+      "shifted_progress_control": 185,
+      "movie_sha256": "d634a837a32260b805d3edfe192487456ba7ec02716f5cdd0784eb0bc71b52fc"
+    },
+    {
+      "seam": "bottom",
+      "kind": "zoom",
+      "maximum_error": 1,
+      "shifted_progress_control": 180,
+      "movie_sha256": "8c5b52c669ab613dc2f2e92dcde35dac8c31027b5c000d479013d5cdd13d5c7f"
+    },
+    {
+      "seam": "bottom",
+      "kind": "dissolve",
+      "maximum_error": 1,
+      "shifted_progress_control": 155,
+      "movie_sha256": "caf95b42b31d1ed75a61c205bc2f9e16539cbbef12b720b2f153dd6364951053"
+    },
+    {
+      "seam": "bottom",
+      "kind": "iris",
+      "maximum_error": 1,
+      "shifted_progress_control": 136,
+      "movie_sha256": "f15ba1db60d4fc45713e57589f761bcc7e62c9696494ef0091d5930fc31d558c"
+    },
+    {
+      "seam": "bottom",
+      "kind": "clock",
+      "maximum_error": 1,
+      "shifted_progress_control": 76,
+      "movie_sha256": "cd79c730b1c4b24267f3353ef8a31aaadea50db05ceb09781e3a58f258fb6c55"
+    },
+    {
+      "seam": "bottom",
+      "kind": "barn_door",
+      "maximum_error": 1,
+      "shifted_progress_control": 193,
+      "movie_sha256": "00e9f3176862d5e3b863eaacb11db1d76baebb210f7551895d93f4dbc08f66f6"
+    },
+    {
+      "seam": "upper",
+      "kind": "crossfade",
+      "maximum_error": 1,
+      "shifted_progress_control": 39,
+      "movie_sha256": "ae17407bf25c002620caa46f2352c12827f93349992b90ff5e073b7b62ae4fcb"
+    },
+    {
+      "seam": "upper",
+      "kind": "wipe_lr",
+      "maximum_error": 2,
+      "shifted_progress_control": 56,
+      "movie_sha256": "ad310129cce6b0dde14d3e1a4fd4affa034134549b1a213474ef82d52d9f8774"
+    },
+    {
+      "seam": "upper",
+      "kind": "wipe_rl",
+      "maximum_error": 1,
+      "shifted_progress_control": 56,
+      "movie_sha256": "88d526e647e176b4abbab44469ddba8ad52ae9b548f57f9357cfceecaba4cc63"
+    },
+    {
+      "seam": "upper",
+      "kind": "wipe_up",
+      "maximum_error": 1,
+      "shifted_progress_control": 53,
+      "movie_sha256": "b7df86a346dabe4f5e88f0bf1cb0b7613bb2d0202a4ae284dab2efb89d3a6ebd"
+    },
+    {
+      "seam": "upper",
+      "kind": "wipe_down",
+      "maximum_error": 1,
+      "shifted_progress_control": 52,
+      "movie_sha256": "76f7751e1167a5140a7d88cb7182371e04c344ad19ca416f34e5ec7e67d4e19b"
+    },
+    {
+      "seam": "upper",
+      "kind": "slide_lr",
+      "maximum_error": 1,
+      "shifted_progress_control": 185,
+      "movie_sha256": "ed971d5a3c28fe633e5ecc89d0ae4c5a2d0299054d861c856502e402adc4c2bc"
+    },
+    {
+      "seam": "upper",
+      "kind": "zoom",
+      "maximum_error": 1,
+      "shifted_progress_control": 180,
+      "movie_sha256": "20324c578dde482cedc53151aa05d6bf0947f3c3f30766e37fe224a1008cc61a"
+    },
+    {
+      "seam": "upper",
+      "kind": "dissolve",
+      "maximum_error": 1,
+      "shifted_progress_control": 155,
+      "movie_sha256": "d446059087c2e6bb99726b2eb3ed30fb2b6e41077d42f5084382b231572ef74e"
+    },
+    {
+      "seam": "upper",
+      "kind": "iris",
+      "maximum_error": 1,
+      "shifted_progress_control": 136,
+      "movie_sha256": "b3e8779c1bde387ed66b855a43a04549014eb581977f9289d93a64100156a451"
+    },
+    {
+      "seam": "upper",
+      "kind": "clock",
+      "maximum_error": 1,
+      "shifted_progress_control": 76,
+      "movie_sha256": "98f340b092dd4eded4d2bab3189a38b8d286c4b909433e3f687913f205d754e7"
+    },
+    {
+      "seam": "upper",
+      "kind": "barn_door",
+      "maximum_error": 1,
+      "shifted_progress_control": 193,
+      "movie_sha256": "cb6baae00c59f99212831e6479c1da01a398305e7765adda8a49a5f72ac80bcc"
+    }
+  ],
+  "frames": 528,
+  "threshold_rgb8": 3,
+  "maximum_error": 2,
+  "minimum_shift_control": 39,
+  "failures": [],
+  "tie_pixels": 338
+}
