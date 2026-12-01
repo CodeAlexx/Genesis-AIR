@@ -44,6 +44,9 @@ around the present (`samples_before`/`samples_after`, `heard_before`/`heard_afte
 flash frame F_k, the first row with `program_shown == F_k` gives the present time and the device
 position at that time; the software A/V offset is (device position at present) minus S_k, in
 samples. It excludes the display's scan-out/processing latency and the device's output latency.
+`av-sync trace trace.tsv --schedule DIR/sync-schedule.txt --report trace-report.tsv` computes it
+per event (proven on a synthetic trace; Linux has no native audio device yet, so a real trace needs
+Windows, or Linux once its audio output provides the same device clock).
 
 ## 3. Physical measurement (Windows machine, real display and speakers)
 
