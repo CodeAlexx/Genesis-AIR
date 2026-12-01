@@ -998,10 +998,15 @@ which copied the leaf cache into a sum file, decoded that sum again through an i
 FFmpeg graph and wrote a third identical copy. The worker now publishes the leaf cache as the
 wrapper output (rewriting -0.0 as +0.0, as the sum did), skips envelopes without fades or
 curves, writes and reads float blocks in place, and renders independent source leaves on up
-to four threads. Median of three runs on a loaded machine: 21-min clip 3.57 -> 1.69 s,
-5-min clip 1.30 -> 0.27 s, four clips 2.45 -> 1.34 s (before concurrent leaves), delay tail
-0.48 -> 0.18 s, compressor chain 5.64 -> 3.92 s; scratch disk per direct clip is one float
-body instead of three. Accepted root caches and whole-program device pulls are byte-identical
+to four threads. Median of three runs (load average about 6): 21-min clip 2.17 -> 1.11 s,
+5-min clip 0.83 -> 0.20 s, four overlapping clips 1.71 -> 0.34 s, delay tail 0.34 -> 0.12 s,
+compressor chain 4.16 -> 2.86 s; scratch disk per direct clip is one float body instead of
+three. A marked export now commits only its range (`NESTCOMMIT <first> <last>`): direct clips
+still decode from their own start but store just the range and stop at Mark Out, and clips
+outside it are skipped; a 1-minute range of the 21-minute clip took 0.12 s at minute 1 and
+1.0 s at minute 20, storing 23 MB instead of 484 MB, with the complete commit's samples.
+Native-EOF (retimed or dynamics) clips and ranges an effect tail can reach keep the complete
+commit. Accepted root caches and whole-program device pulls are byte-identical
 to the previous worker on all five fixtures; the comparator detects a one-LSB change, a
 one-frame shift and a one-ulp cache change.
 
