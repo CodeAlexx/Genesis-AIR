@@ -293,6 +293,74 @@ def main():
     expect("GA_HDR_METADATA" in refused.stdout + refused.stderr and not (root / "bad.mkv").exists(),
            "a malformed --max-cll is refused before rendering")
 
+    # ---- 5. HLG masters (--hdr --hlg, BT.2100 HLG for a 1000 cd/m2 display) -------------------
+    project, doc = project_for(binary, env, hlg, root, "hlg-out", 320, 16)
+    doc["clips"][0].update(length=1)
+    master = root / "hlg-hlg.mkv"
+    export(binary, env, doc, project, master, ["--hdr", "--hlg"])
+    stream = json.loads(run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json",
+                             master]).stdout)["streams"][0]
+    expect(stream.get("color_transfer") == "arib-std-b67" and stream.get("color_primaries") == "bt2020"
+           and not stream.get("side_data_list"), f"HLG master tags {stream.get('color_transfer')} {stream.get('side_data_list')}")
+    data = decode16(ffmpeg, master)
+    worst = max(abs(pixel(data, 320, 16, 0, k * 40 + 20, 8)[1] - round(ref.narrow_value(code) * 65535))
+                for k, code in enumerate(codes))
+    expect(worst <= 1, f"HLG source into an HLG master: worst {worst}")
+    print(f"5. HLG -> HLG master: eight patches within {worst} of round(E' * 65535); transfer arib-std-b67", flush=True)
+    # PQ greys up to 1000 cd/m2 into HLG: E' = OETF((L / 1000)^(1 / 1.2)) for an achromatic pixel.
+    project, doc = project_for(binary, env, ramp, root, "ramp-hlg", 878, 16)
+    doc["clips"][0].update(length=1)
+    master = root / "ramp-hlg.mkv"
+    export(binary, env, doc, project, master, ["--hdr", "--hlg"])
+    data = decode16(ffmpeg, master)
+    rows = []
+    worst = 0
+    for code in range(64, 724, 4):
+        nits = ref.pq_eotf(ref.narrow_value(code))
+        want = ref.hlg_oetf((nits / 1000) ** (1 / 1.2)) * 65535
+        got = pixel(data, 878, 16, 0, code - 64, 8)[1]
+        worst = max(worst, abs(got - want))
+        if code in (64, 196, 400, 600, 720):
+            rows.append((code, round(nits, 3), round(want), got))
+    expect(worst <= 16, f"PQ into HLG: worst {worst:.1f}")
+    print(f"5. PQ codes 64..720 (<= 1000 cd/m2) into HLG: worst {worst:.1f} of 65535; samples {rows}", flush=True)
+    # SDR white (100 cd/m2) in an HLG master.
+    white = root / "sdr-white.mkv"
+    write_sdr(ffmpeg, white, (255, 255, 255))
+    project, doc = project_for(binary, env, white, root, "white-hlg", 320, 180)
+    doc["clips"][0].update(length=1)
+    master = root / "white-hlg.mkv"
+    export(binary, env, doc, project, master, ["--hdr", "--hlg"])
+    got = pixel(decode16(ffmpeg, master), 320, 180, 0, 160, 90)
+    want = ref.hlg_oetf(0.1 ** (1 / 1.2)) * 65535
+    expect(max(abs(g - want) for g in got) <= 16, f"SDR white in HLG: {got} vs {want:.1f}")
+    print(f"5. SDR white (100 cd/m2) in HLG: {got} expected {want:.1f}", flush=True)
+    # Linear-light (scene light) crossfade between two HLG greys.
+    hlg_a, hlg_b = root / "hlg-a.mkv", root / "hlg-b.mkv"
+    write_source(ffmpeg, hlg_a, 320, 180, 30, lambda x, y: 800, "arib-std-b67")
+    write_source(ffmpeg, hlg_b, 320, 180, 30, lambda x, y: 200, "arib-std-b67")
+    project, hbase = project_for(binary, env, hlg_a, root, "hlg-fade", 320, 180)
+    hfirst = hbase["clips"][0]
+    doc = json.loads(json.dumps(hbase))
+    doc["sources"].append(dict(hbase["sources"][0], id=90, path=str(hlg_b)))
+    doc["clips"] = [dict(hfirst, length=12), dict(hfirst, id=92, source=90, start=12, length=12)]
+    doc["names"].append("crossfade")
+    doc["transitions"] = [dict(id=93, owner=hfirst["owner"], track=hfirst["track"], center=12, duration=6,
+                               kind=len(doc["names"]))]
+    doc["next_id"] = 100
+    master = root / "hlg-fade.mkv"
+    export(binary, env, doc, project, master, ["--hdr", "--hlg", "--linear"])
+    data = decode16(ffmpeg, master)
+    ea, eb = pixel(data, 320, 180, 9, 160, 90)[1] / 65535, pixel(data, 320, 180, 15, 160, 90)[1] / 65535
+    worst = 0
+    for frame in range(9, 16):
+        w = (frame - 9) / 6
+        want = ref.hlg_oetf((1 - w) * ref.hlg_inverse_oetf(ea) + w * ref.hlg_inverse_oetf(eb))
+        got = pixel(data, 320, 180, frame, 160, 90)[1] / 65535
+        worst = max(worst, abs(got - want) * 65535)
+    expect(worst <= 2, f"HLG linear crossfade worst {worst:.2f}")
+    print(f"5. HLG --linear crossfade (scene light): worst {worst:.2f} of 65535 from the BT.2100 reference", flush=True)
+
     if failures:
         for message in failures[:40]:
             print("FAIL:", message)

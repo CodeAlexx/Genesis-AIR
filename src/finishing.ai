@@ -4,14 +4,14 @@ module genesis.finishing
 
 import std.text as text
 
-pub type Finishing = struct { linear: bool, master_display: string, max_cll: string, light_report: string }
+pub type Finishing = struct { linear: bool, hlg: bool, master_display: string, max_cll: string, light_report: string }
 
 pub fn none() -> Finishing effects {alloc} {
-  Finishing { linear: false, master_display: string.new(), max_cll: string.new(), light_report: string.new() }
+  Finishing { linear: false, hlg: false, master_display: string.new(), max_cll: string.new(), light_report: string.new() }
 }
 
 pub fn copy(f: ref<Finishing>) -> Finishing effects {alloc} {
-  Finishing { linear: f.linear, master_display: string.copy(str.view(struct.borrow(f, field=master_display))),
+  Finishing { linear: f.linear, hlg: f.hlg, master_display: string.copy(str.view(struct.borrow(f, field=master_display))),
     max_cll: string.copy(str.view(struct.borrow(f, field=max_cll))),
     light_report: string.copy(str.view(struct.borrow(f, field=light_report))) }
 }
@@ -59,7 +59,7 @@ pub fn valid_master_display(value: str) -> bool effects {alloc} {
   str.len(str.view(rest)) == 0
 }
 
-/// Reads `--linear`, `--master-display VALUE`, `--max-cll VALUE` and `--light-report FILE`
+/// Reads `--linear`, `--hlg` (HLG instead of PQ for --hdr), `--master-display VALUE`, `--max-cll VALUE` and `--light-report FILE`
 /// (measured MaxCLL / MaxFALL of an HDR export) from args[from..].
 pub fn parse(args: view<str>, from: u64) -> result<Finishing, string> effects {alloc} {
   var list: array<string> = []
@@ -79,6 +79,7 @@ pub fn parse_list(args: ref<array<string>>) -> result<Finishing, string> effects
     if i >= array.len(args) { break }
     let arg: str = str.view(array.borrow(args, i))
     if str.eq(arg, "--linear") { struct.set(f, true, field=linear) }
+    if str.eq(arg, "--hlg") { struct.set(f, true, field=hlg) }
     if str.eq(arg, "--light-report") {
       if i + 1 >= array.len(args) { return result.err(string.copy("[GA_HDR_METADATA] missing value for --light-report")) }
       struct.set(f, string.copy(str.view(array.borrow(args, i + 1))), field=light_report)
@@ -102,9 +103,12 @@ pub fn parse_list(args: ref<array<string>>) -> result<Finishing, string> effects
   result.ok(f)
 }
 
-/// Appends the worker flags. Mastering metadata belongs to HDR masters only.
-pub fn worker_args(f: ref<Finishing>, argv: ref<array<string>>, hdr: bool) -> unit effects {alloc} {
+/// Appends the worker flags. HLG and the HDR10 metadata belong to HDR masters only; the
+/// mastering display and content light level are HDR10 (PQ) metadata and are not sent for HLG.
+pub fn worker_args(f: ref<Finishing>, argv: ref<array<string>>, hdr_master: bool) -> unit effects {alloc} {
+  let hdr: bool = hdr_master and not f.hlg
   if f.linear { array.push(argv, string.copy("--linear")) }
+  if hdr_master and f.hlg { array.push(argv, string.copy("--hlg")) }
   if hdr and str.len(str.view(struct.borrow(f, field=master_display))) > 0 {
     array.push(argv, string.copy("--master-display"))
     array.push(argv, string.copy(str.view(struct.borrow(f, field=master_display))))

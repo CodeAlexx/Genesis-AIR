@@ -74,6 +74,12 @@ pub fn main(args: view<str>) -> i32 effects {alloc, io.write} {
   let none: string = argv_of(["--hdr"], true)
   if not check(str.eq(str.view(none), ""), "no flags, no argv") { return 1 }
   n = n + 1
+  let hlg: string = argv_of(["--hlg", "--linear", "--max-cll", "1000,400"], true)
+  if not check(str.eq(str.view(hlg), "--linear --hlg"), "HLG masters carry --hlg and no HDR10 metadata") { return 1 }
+  n = n + 1
+  let hlg_sdr: string = argv_of(["--hlg"], false)
+  if not check(str.eq(str.view(hlg_sdr), ""), "--hlg needs --hdr") { return 1 }
+  n = n + 1
   let bad: string = argv_of(["--max-cll", "1000"], true)
   if not check(str.starts_with(str.view(bad), "[GA_HDR_METADATA]"), "malformed max-cll refused") { return 1 }
   n = n + 1

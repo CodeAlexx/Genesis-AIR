@@ -18,6 +18,11 @@ def pq_inverse(nits):
     return ((C1 + C2 * y) / (1 + C3 * y)) ** M2
 
 
+def hlg_oetf(e):
+    e = max(e, 0.0)
+    return math.sqrt(3 * e) if e <= 1 / 12 else HA * math.log(12 * e - HB) + HC
+
+
 def hlg_inverse_oetf(v):
     v = max(v, 0.0)
     return v * v / 3 if v <= 0.5 else (math.exp((v - HC) / HA) + HB) / 12
