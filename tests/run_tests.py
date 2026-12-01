@@ -521,6 +521,11 @@ def main():
         report = json.loads((Path(temporary) / "stabilize-plan-tests.json").read_text())["payload"]
         assert report["status"] == "pass", report
         print(f"  stabilize planning: {report['checks']} legacy/WARP/refusal/compound-matrix checks")
+    with TemporaryDirectory(prefix="genesis-picture-rate-") as temporary:
+        env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
+        done = run([airc, "run", HERE / "picture_rate.ai", "--mode", "release"], env)
+        assert done.returncode == 0 and "Probe picture rate: 3 passed, 0 failed" in done.stdout + done.stderr, done.stdout + done.stderr
+        print("  probe picture rate: nominal rate for constant-rate streams, average for variable-rate")
     with TemporaryDirectory(prefix="genesis-waveform-visual-") as temporary:
         env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
         done = run([airc, "run", HERE / "waveform_visual.ai", "--mode", "release",
