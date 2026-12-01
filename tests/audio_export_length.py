@@ -69,7 +69,12 @@ def main():
             samples.frombytes(decoded.stdout)
             assert decoded.returncode == 0, decoded.stderr
             if codec == "aac":
+                # The declared presentation (edit list) and the coded packets both hold exactly the
+                # timeline's samples: priming packets have negative timestamps.
                 assert stream["time_base"] == "1/48000" and int(stream["duration_ts"]) == count, (count, stream)
+                packets = json.loads(run([ffprobe, "-v", "error", "-select_streams", "a", "-show_packets",
+                                          "-show_entries", "packet=pts,duration", "-of", "json", output]).stdout)["packets"]
+                assert sum(int(p["duration"]) for p in packets if int(p["pts"]) >= 0) == count, (count, packets)
                 assert count*2 <= len(samples) <= ((count+1023)//1024)*2048, (count, len(samples))
                 assert max(abs(value) for value in samples[:count*2]) > .01
             else:
