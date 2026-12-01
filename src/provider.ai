@@ -37,6 +37,8 @@ pub type CachedEnvelope = struct { source: string, buckets: u64, peaks: array<f6
 
 pub type Provider = struct {
   kind: u32,
+  // Linear-light compositing in the worker (--linear); changing it restarts the worker.
+  linear: bool,
   worker: string,
   ffprobe: string,
   probes: array<CachedProbe>,
@@ -110,7 +112,7 @@ pub fn resolve_scratch(root: str) -> result<string,string> effects {alloc,fs.rea
   resolve_scratch_at(root,directory)
 }
 pub fn fake(scratch: str) -> Provider effects {alloc} {
-  Provider {kind: kind_fake(), worker: string.new(), scratch: string.copy(scratch), media_scratch: string.copy(scratch),
+  Provider {kind: kind_fake(), linear: false, worker: string.new(), scratch: string.copy(scratch), media_scratch: string.copy(scratch),
     ffprobe: string.new(), probes: array.new(), frames: array.new(), envelopes: array.new(),
     calls: 0, failures: 0, last_error: string.new(), available: true,
     session: option.none(), reader: proc.line_reader(65536), starts: 0, canvas_width: 1280, canvas_height: 720, program_width: 0, program_height: 0, program_signature: string.new(), profile: false, program_input: option.none(),program_pixels:bytes.copy(b""),persistent_program:false,picture_socket:array.new(),picture_port:0,picture_token:0,picture_width:0,picture_height:0,picture_peer:array.new(),picture_generation:0}
@@ -121,7 +123,7 @@ pub fn fake(scratch: str) -> Provider effects {alloc} {
 pub fn gcompose(worker: str, scratch: str) -> Provider effects {alloc, fs.meta, fs.read} {
   let there: bool = match files.exists(worker) { ok(found) => found, err(problem) => false, }
   let probe: string = media_runtime.tool(worker, "ffprobe")
-  Provider {kind: kind_gcompose(), worker: string.copy(worker), scratch: string.copy(scratch), media_scratch: string.copy(scratch),
+  Provider {kind: kind_gcompose(), linear: false, worker: string.copy(worker), scratch: string.copy(scratch), media_scratch: string.copy(scratch),
     ffprobe: probe, probes: array.new(), frames: array.new(), envelopes: array.new(),
     calls: 0, failures: 0, last_error: string.new(), available: there,
     session: option.none(), reader: proc.line_reader(65536), starts: 0, canvas_width: 1280, canvas_height: 720, program_width: 0, program_height: 0, program_signature: string.new(), profile: false, program_input: option.none(),program_pixels:bytes.copy(b""),persistent_program:false,picture_socket:array.new(),picture_port:0,picture_token:0,picture_width:0,picture_height:0,picture_peer:array.new(),picture_generation:0}
@@ -129,7 +131,7 @@ pub fn gcompose(worker: str, scratch: str) -> Provider effects {alloc, fs.meta, 
 
 // FFmpeg is a real-media backend, selected only when gcompose is absent.
 pub fn native(ffmpeg_path: str, probe_path: str, scratch: str) -> Provider effects {alloc} {
-  Provider {kind: kind_ffmpeg(), worker: string.copy(ffmpeg_path), ffprobe: string.copy(probe_path),
+  Provider {kind: kind_ffmpeg(), linear: false, worker: string.copy(ffmpeg_path), ffprobe: string.copy(probe_path),
     scratch: string.copy(scratch), media_scratch: string.copy(scratch), probes: array.new(), frames: array.new(), envelopes: array.new(),
     calls: 0, failures: 0, last_error: string.new(), available: true,
     session: option.none(), reader: proc.line_reader(65536), starts: 0, canvas_width: 1280, canvas_height: 720, program_width: 0, program_height: 0, program_signature: string.new(), profile: false, program_input: option.none(),program_pixels:bytes.copy(b""),persistent_program:false,picture_socket:array.new(),picture_port:0,picture_token:0,picture_width:0,picture_height:0,picture_peer:array.new(),picture_generation:0}
@@ -316,11 +318,20 @@ pub fn set_canvas(state: ref<Provider>, width: u32, height: u32) -> unit effects
 
 pub fn shutdown(state: ref<Provider>) -> unit effects {alloc, process, time} { restart(state) }
 
+pub fn set_linear(state: ref<Provider>, on: bool) -> unit effects {alloc, process, time} {
+  if state.linear != on {
+    restart(state)
+    struct.set(state, on, field=linear)
+  }
+  ()
+}
+
 fn start_worker(state: ref<Provider>) -> option<Child> effects {alloc, process, time} {
   retire_picture_socket(state)
   var argv: array<string> = [string.copy(str.view(struct.borrow(state, field=worker))),
     string.copy("--serve"), string.copy("--size"), string.from_int(state.canvas_width),
     string.from_int(state.canvas_height)]
+  if state.linear { array.push(argv, string.copy("--linear")) }
   // Diagnostics share the reply pipe so an unread stderr can never fill and stall the worker.
   match proc.spawn_piped_merged(argv) {
     err(problem) => option.none(),

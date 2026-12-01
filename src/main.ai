@@ -41,6 +41,7 @@ import "recovery.ai" as recovery
 import "layout.ai" as layout
 import "provider.ai" as provider
 import "timeline_media.ai" as timeline_media
+import "finishing.ai" as finishing
 import "preview.ai" as preview
 import "preview_link.ai" as preview_link
 import "preview_profile.ai" as preview_profile
@@ -2092,14 +2093,23 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, ffi, fs.meta, fs.read, 
     let cancel: string = provider.export_cancel_path(struct.borrow(state, field=provider))
     let progress: string = provider.export_progress_path(struct.borrow(state, field=provider))
     timeline_media.clear_export_signals(str.view(cancel), str.view(progress))
+    // Options after the project: --hdr / --hevc, then the finishing flags --linear,
+    // --master-display VALUE and --max-cll VALUE (see finishing.ai).
+    let hdr_flag: bool = view.len(args) > 4 and str.eq(view.get(args, 4), "--hdr")
+    let hevc_flag: bool = view.len(args) > 4 and str.eq(view.get(args, 4), "--hevc")
+    var finish: finishing.Finishing = match finishing.parse(args, 4) {
+      ok(value) => value,
+      err(problem) => { say(str.view(problem))
+        return 2 },
+    }
     var job: timeline_media.ExportJob = timeline_media.export_job(struct.borrow(state, field=document),
       str.view(worker), view.get(args, 2), struct.borrow(state, field=fonts), str.view(cancel),
       str.view(progress), if text.ends_with(view.get(args, 2), ".mkv") {
-        if view.len(args) > 4 and str.eq(view.get(args, 4), "--hdr") { 5 } else { 3 }
+        if hdr_flag { 5 } else { 3 }
       } else if text.ends_with(view.get(args, 2), ".mov") { 2 } else {
-        let hevc: bool = view.len(args) > 4 and str.eq(view.get(args, 4), "--hevc")
-        if view.len(args) > 4 and str.eq(view.get(args, 4), "--hdr") { 4 } else if hevc { 1 } else { 0 }
+        if hdr_flag { 4 } else if hevc_flag { 1 } else { 0 }
       })
+    timeline_media.set_finishing(job, finish)
     match timeline_media.run_export_detailed(job) {
       ok(publication) => { say("Genesis AIR video written")
         var completed: timeline_media.ExportPublication = publication
@@ -2179,6 +2189,9 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, ffi, fs.meta, fs.read, 
        provider.kind_fake() == struct.get(struct.borrow(state, field=provider), field=kind) {
       say("program preview requires a gcompose worker")
       return 1
+    }
+    if view.len(args) > 4 and str.eq(view.get(args, 4), "--linear") {
+      provider.set_linear(struct.borrow(state, field=provider), true)
     }
     let output: string = provider.preview_path(struct.borrow(state, field=provider))
     let frame: i64 = editor.playhead(struct.borrow(state, field=document))

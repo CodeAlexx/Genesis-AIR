@@ -1,0 +1,125 @@
+// Finishing options passed to the gcompose worker: linear-light compositing and HDR mastering
+// metadata (SMPTE ST 2086 mastering display, CTA-861.3 content light level).
+module genesis.finishing
+
+import std.text as text
+
+pub type Finishing = struct { linear: bool, hlg: bool, master_display: string, max_cll: string, light_report: string }
+
+pub fn none() -> Finishing effects {alloc} {
+  Finishing { linear: false, hlg: false, master_display: string.new(), max_cll: string.new(), light_report: string.new() }
+}
+
+pub fn copy(f: ref<Finishing>) -> Finishing effects {alloc} {
+  Finishing { linear: f.linear, hlg: f.hlg, master_display: string.copy(str.view(struct.borrow(f, field=master_display))),
+    max_cll: string.copy(str.view(struct.borrow(f, field=max_cll))),
+    light_report: string.copy(str.view(struct.borrow(f, field=light_report))) }
+}
+
+/// Mastering display presets in x265 / FFmpeg text form: P3-D65 1000 cd/m2 (the common HDR10
+/// grading display) and BT.2020 4000 cd/m2.
+pub fn preset_p3_1000() -> str effects {} { "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)" }
+pub fn preset_bt2020_4000() -> str effects {} { "G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(40000000,50)" }
+
+fn digits(value: str) -> bool effects {} {
+  if str.len(value) == 0 { return false }
+  var i: u64 = 0
+  loop {
+    if i >= str.len(value) { break }
+    let c: str = str.slice(value, i, i + 1)
+    if not (c == "0" or c == "1" or c == "2" or c == "3" or c == "4" or c == "5" or c == "6" or c == "7" or
+            c == "8" or c == "9") { return false }
+    i = i + 1
+  }
+  true
+}
+
+/// "MaxCLL,MaxFALL" with whole cd/m2 values.
+pub fn valid_max_cll(value: str) -> bool effects {alloc} {
+  var parts: array<string> = text.split(value, ",")
+  array.len(parts) == 2 and digits(str.view(array.borrow(parts, 0))) and digits(str.view(array.borrow(parts, 1)))
+}
+
+/// "G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min)" with whole-number fields (the worker range-checks them).
+pub fn valid_master_display(value: str) -> bool effects {alloc} {
+  var rest: string = string.copy(value)
+  var labels: array<string> = ["G(", "B(", "R(", "WP(", "L("]
+  var i: u64 = 0
+  loop {
+    if i >= array.len(labels) { break }
+    let label: str = str.view(array.borrow(labels, i))
+    if not str.starts_with(str.view(rest), label) { return false }
+    let after: string = string.copy(str.slice(str.view(rest), str.len(label), str.len(str.view(rest))))
+    var closing: array<string> = text.split(str.view(after), ")")
+    if array.len(closing) < 2 { return false }
+    if not valid_max_cll(str.view(array.borrow(closing, 0))) { return false }
+    rest = string.copy(str.slice(str.view(after), str.len(str.view(array.borrow(closing, 0))) + 1, str.len(str.view(after))))
+    i = i + 1
+  }
+  str.len(str.view(rest)) == 0
+}
+
+/// Reads `--linear`, `--hlg` (HLG instead of PQ for --hdr), `--master-display VALUE`, `--max-cll VALUE` and `--light-report FILE`
+/// (measured MaxCLL / MaxFALL of an HDR export) from args[from..].
+pub fn parse(args: view<str>, from: u64) -> result<Finishing, string> effects {alloc} {
+  var list: array<string> = []
+  var i: u64 = from
+  loop {
+    if i >= view.len(args) { break }
+    array.push(list, string.copy(view.get(args, i)))
+    i = i + 1
+  }
+  parse_list(list)
+}
+
+pub fn parse_list(args: ref<array<string>>) -> result<Finishing, string> effects {alloc} {
+  var f: Finishing = none()
+  var i: u64 = 0
+  loop {
+    if i >= array.len(args) { break }
+    let arg: str = str.view(array.borrow(args, i))
+    if str.eq(arg, "--linear") { struct.set(f, true, field=linear) }
+    if str.eq(arg, "--hlg") { struct.set(f, true, field=hlg) }
+    if str.eq(arg, "--light-report") {
+      if i + 1 >= array.len(args) { return result.err(string.copy("[GA_HDR_METADATA] missing value for --light-report")) }
+      struct.set(f, string.copy(str.view(array.borrow(args, i + 1))), field=light_report)
+      i = i + 1
+    } else if str.eq(arg, "--master-display") or str.eq(arg, "--max-cll") {
+      if i + 1 >= array.len(args) { return result.err(text.concat("[GA_HDR_METADATA] missing value for ", arg)) }
+      let value: str = str.view(array.borrow(args, i + 1))
+      if str.eq(arg, "--master-display") {
+        if not valid_master_display(value) {
+          return result.err(string.copy("[GA_HDR_METADATA] --master-display must be G(x,y)B(x,y)R(x,y)WP(x,y)L(max,min)"))
+        }
+        struct.set(f, string.copy(value), field=master_display)
+      } else {
+        if not valid_max_cll(value) { return result.err(string.copy("[GA_HDR_METADATA] --max-cll must be MaxCLL,MaxFALL")) }
+        struct.set(f, string.copy(value), field=max_cll)
+      }
+      i = i + 1
+    }
+    i = i + 1
+  }
+  result.ok(f)
+}
+
+/// Appends the worker flags. HLG and the HDR10 metadata belong to HDR masters only; the
+/// mastering display and content light level are HDR10 (PQ) metadata and are not sent for HLG.
+pub fn worker_args(f: ref<Finishing>, argv: ref<array<string>>, hdr_master: bool) -> unit effects {alloc} {
+  let hdr: bool = hdr_master and not f.hlg
+  if f.linear { array.push(argv, string.copy("--linear")) }
+  if hdr_master and f.hlg { array.push(argv, string.copy("--hlg")) }
+  if hdr and str.len(str.view(struct.borrow(f, field=master_display))) > 0 {
+    array.push(argv, string.copy("--master-display"))
+    array.push(argv, string.copy(str.view(struct.borrow(f, field=master_display))))
+  }
+  if hdr and str.len(str.view(struct.borrow(f, field=max_cll))) > 0 {
+    array.push(argv, string.copy("--max-cll"))
+    array.push(argv, string.copy(str.view(struct.borrow(f, field=max_cll))))
+  }
+  if hdr and str.len(str.view(struct.borrow(f, field=light_report))) > 0 {
+    array.push(argv, string.copy("--light-report"))
+    array.push(argv, string.copy(str.view(struct.borrow(f, field=light_report))))
+  }
+  ()
+}
