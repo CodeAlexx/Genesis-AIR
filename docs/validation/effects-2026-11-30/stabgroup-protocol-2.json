@@ -1,0 +1,136 @@
+{
+  "schema": "genesis.stabgroup_protocol.v1",
+  "worker_sha256": "451cde6bb93c1afce2baa64437b773cf7f1ec1dcd3ec99e4afa74f2372a39596",
+  "cases": [
+    {
+      "case": "identity",
+      "matrix": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "file_error": 0.0,
+      "snapshot_error": 3.5762786865234375e-07,
+      "identity_bit_exact": true,
+      "nudged_control": 0.6266666793823248,
+      "passed": true
+    },
+    {
+      "case": "translate",
+      "matrix": [
+        1,
+        0,
+        0.11,
+        0,
+        1,
+        -0.07,
+        0,
+        0,
+        1
+      ],
+      "file_error": 3.305721289481589e-06,
+      "snapshot_error": 3.305721289481589e-06,
+      "identity_bit_exact": null,
+      "nudged_control": 0.47000329907983546,
+      "passed": true
+    },
+    {
+      "case": "rotate",
+      "matrix": [
+        0.9876883405951378,
+        -0.15643446504023087,
+        0.0,
+        0.15643446504023087,
+        0.9876883405951378,
+        0.0,
+        0,
+        0,
+        1
+      ],
+      "file_error": 8.83662867923185e-06,
+      "snapshot_error": 8.83662867923185e-06,
+      "identity_bit_exact": null,
+      "nudged_control": 0.6266711662248737,
+      "passed": true
+    },
+    {
+      "case": "rotate-scale-shift",
+      "matrix": [
+        0.8984219687740708,
+        0.22400175518487753,
+        0.05,
+        -0.22400175518487753,
+        0.8984219687740708,
+        0.02,
+        0,
+        0,
+        1
+      ],
+      "file_error": 7.129489494689389e-06,
+      "snapshot_error": 7.129489494689389e-06,
+      "identity_bit_exact": null,
+      "nudged_control": 0.6266736577500189,
+      "passed": true
+    },
+    {
+      "case": "perspective",
+      "matrix": [
+        1.02,
+        0.03,
+        0.01,
+        -0.02,
+        0.98,
+        0.03,
+        0.04,
+        -0.03,
+        1.0
+      ],
+      "file_error": 1.297191893989691e-05,
+      "snapshot_error": 1.297191893989691e-05,
+      "identity_bit_exact": null,
+      "nudged_control": 0.6707928770465242,
+      "passed": true
+    }
+  ],
+  "refusals": [
+    {
+      "case": "short-matrix",
+      "reply": "ERR"
+    },
+    {
+      "case": "non-finite",
+      "reply": "ERR"
+    },
+    {
+      "case": "size-mismatch",
+      "reply": "ERR"
+    },
+    {
+      "case": "missing-output",
+      "reply": "ERR"
+    },
+    {
+      "case": "extra-field",
+      "reply": "ERR"
+    },
+    {
+      "case": "flat-canvas",
+      "reply": "ERR"
+    }
+  ],
+  "threshold": 4e-05,
+  "threshold_reason": "float32 coordinate rounding: 4 ulp(128) x max neighbour step 1.0",
+  "maximum_error": 1.297191893989691e-05,
+  "passed": true,
+  "recovered_after_refusals": true,
+  "worker_exit": 0,
+  "stderr_codes": [
+    "[GA_VIDEO_NESTED_PROTOCOL]"
+  ]
+}

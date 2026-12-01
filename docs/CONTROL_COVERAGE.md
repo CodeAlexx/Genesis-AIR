@@ -1624,7 +1624,10 @@ Defects the harness found and that are fixed on `work/D` (each failed first on
   unset. The renderer now uses the same 0.20.
 
 Receipts: `wire-4.json`, `pixels-d1.json`, `order-d1c.json`, `curves-d1.json`,
-`pixels-baseline-1.json` (the `main` run with the Flip failure).
+`pixels-baseline-1.json` (the `main` run with the Flip failure), and the same four
+phases rerun on the committed app (`*-final.json`, identical counts). All receipts of
+this section, the seam and compound sections, the kernel probe and the window pass
+are in [`docs/validation/effects-2026-11-30/`](validation/effects-2026-11-30/).
 
 ### Bottom-seam sides with overlay-only and rotated edits
 

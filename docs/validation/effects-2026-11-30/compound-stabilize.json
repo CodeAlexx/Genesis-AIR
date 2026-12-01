@@ -1,0 +1,23 @@
+{
+  "schema": "genesis.compound_stabilize.v2",
+  "binary_sha256": "42406703c0cfdbce94b72d12b56a06816c34ad99ac01342a2f2e99ff4884a84a",
+  "worker_sha256": "451cde6bb93c1afce2baa64437b773cf7f1ec1dcd3ec99e4afa74f2372a39596",
+  "passed": true,
+  "failures": [],
+  "analysis": "Stabilize: 24 frames analyzed\nproject saved",
+  "exact_worst": 2.858008754869079e-05,
+  "exact_bound": 0.00013732933439314365,
+  "warped_frames": 24,
+  "nudged_matrix_control": 0.4393938472096136,
+  "recorded_master_jitter_px": 0.6589262480803428,
+  "recorded_direct_master_jitter_px": 0.6589262480803428,
+  "recorded_master_vs_direct_master": 1.5259021896724123e-05,
+  "jitter_before_px": 13.334398686330168,
+  "jitter_after_px": 0.44156890047175557,
+  "ratio": 0.03311502159631933,
+  "versus_direct_px": 0.0,
+  "preview_vs_export_px": 0.45395824250084826,
+  "strength0_vs_plain": 0.0,
+  "never_analyzed": "[GA_VIDEO_NESTED_HISTORY] Compound stabilization needs group frame history\n",
+  "baseline": "[GA_VIDEO_NESTED_HISTORY] Compound stabilization needs group frame history\n"
+}

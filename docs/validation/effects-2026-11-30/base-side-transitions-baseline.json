@@ -1,0 +1,228 @@
+{
+  "schema": "genesis.base_side_transitions.v1",
+  "passed": true,
+  "binary_sha256": "927be0cdf506ea4c2e0eea98e557798a029d478fbc9e9731aad6e8fc78094d9e",
+  "worker_sha256": "6d351f64571b4c8a2e63c57516e99136019c47fd21d7372e6509e7ac8f6a57c9",
+  "cases": [],
+  "frames": 0,
+  "values": 0,
+  "threshold_rgb8": 3,
+  "maximum_error": 0,
+  "ambiguous_pixels": 0,
+  "refused": [
+    {
+      "mode": "operators",
+      "kind": "crossfade",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "wipe_lr",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "wipe_rl",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "wipe_up",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "wipe_down",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "slide_lr",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "zoom",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "dissolve",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "iris",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "clock",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "operators",
+      "kind": "barn_door",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "crossfade",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "wipe_lr",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "wipe_rl",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "wipe_up",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "wipe_down",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "slide_lr",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "zoom",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "dissolve",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "iris",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "clock",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "ordered-keys",
+      "kind": "barn_door",
+      "exit": 1,
+      "stdout": "a visible base clip uses an unsupported video filter\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "crossfade",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "wipe_lr",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "wipe_rl",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "wipe_up",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "wipe_down",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "slide_lr",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "zoom",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "dissolve",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "iris",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "clock",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    },
+    {
+      "mode": "rotated",
+      "kind": "barn_door",
+      "exit": 1,
+      "stdout": "the transition's incoming clip has an unsupported edit\n"
+    }
+  ],
+  "failures": [],
+  "independent_reference": "Authored side geometry/colour/chroma/opacity-key math composed over a transparent lower, kind weights and black flattening; rotated placement inverse-mapped independently. No Genesis reference renders.",
+  "authored_media": [
+    {
+      "path": "authored-0.mkv",
+      "sha256": "e2bd06112c681edfcd23957d547f77abbb8753a3e8464c381b25f31d84425a50"
+    },
+    {
+      "path": "authored-1.mkv",
+      "sha256": "7f8ed139f6ad736e848fd3e70189a0cbed0564417452f05b1fcc28d75e1c8f6a"
+    },
+    {
+      "path": "authored-2.mkv",
+      "sha256": "3dd1de28227c28816915a15433066f0d959c25d581b989976319c5af1457e3d3"
+    }
+  ]
+}

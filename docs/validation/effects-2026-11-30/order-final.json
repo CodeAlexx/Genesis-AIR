@@ -1,0 +1,248 @@
+{
+ "cases": [
+  {
+   "first": "invert",
+   "second": "levels",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.10421911955443652,
+   "cross_ba": 0.10421911955443657,
+   "order_separation": 0.10426227675272359,
+   "passed": true
+  },
+  {
+   "first": "blur",
+   "second": "crop",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.38649568489725444,
+   "cross_ba": 0.3864957656214237,
+   "order_separation": 0.38654146196294453,
+   "passed": true
+  },
+  {
+   "first": "hue",
+   "second": "saturation",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.3657596017395285,
+   "cross_ba": 0.3657636186770429,
+   "order_separation": 0.3658049019607842,
+   "passed": true
+  },
+  {
+   "first": "vignette",
+   "second": "invert",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.8999603265430687,
+   "cross_ba": 0.8999618524452583,
+   "order_separation": 0.9000000000000001,
+   "passed": true
+  },
+  {
+   "first": "contrast",
+   "second": "brightness",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.14996108949416354,
+   "cross_ba": 0.14996185244525828,
+   "order_separation": 0.15000000000000013,
+   "passed": true
+  },
+  {
+   "first": "sharpen",
+   "second": "mono",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.41295490959029524,
+   "cross_ba": 0.41295422293430994,
+   "order_separation": 0.41300000000000003,
+   "passed": true
+  },
+  {
+   "first": "rotate",
+   "second": "crop",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.9973995260518275,
+   "cross_ba": 0.9974059662775616,
+   "order_separation": 0.9974453031175176,
+   "passed": true
+  },
+  {
+   "first": "mirror",
+   "second": "rotate",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.8430914778362707,
+   "cross_ba": 0.8430914778362707,
+   "order_separation": 0.8431372549019608,
+   "passed": true
+  },
+  {
+   "first": "lift_gamma_gain",
+   "second": "sepia",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.21254291599908448,
+   "cross_ba": 0.21254468502333268,
+   "order_separation": 0.21259046208902277,
+   "passed": true
+  },
+  {
+   "first": "grain",
+   "second": "blur",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.3513891626418755,
+   "cross_ba": 0.3513902502427698,
+   "order_separation": 0.3514404337132102,
+   "passed": true
+  },
+  {
+   "first": "glow",
+   "second": "levels",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.3331095706212619,
+   "cross_ba": 0.3331087034309819,
+   "order_separation": 0.333159603113051,
+   "passed": true
+  },
+  {
+   "first": "mask",
+   "second": "brightness",
+   "ab_worst": 0.0,
+   "ba_worst": 0.0,
+   "ab_at": [
+    0,
+    0,
+    0
+   ],
+   "ba_at": [
+    0,
+    0,
+    0
+   ],
+   "cross_ab": 0.3999582761120014,
+   "cross_ba": 0.3999611371786068,
+   "order_separation": 0.3999999999999999,
+   "passed": true
+  }
+ ],
+ "failures": [],
+ "checks": 48,
+ "passed": true,
+ "binary_sha256": "a74df506977b38cae0acb7da1d1d79a8657a2a48ad17448e40a14679b57877f0"
+}

@@ -1,0 +1,167 @@
+{
+  "schema": "genesis.upper_transition_media.v1",
+  "passed": true,
+  "binary_sha256": "a74df506977b38cae0acb7da1d1d79a8657a2a48ad17448e40a14679b57877f0",
+  "worker_sha256": "6d351f64571b4c8a2e63c57516e99136019c47fd21d7372e6509e7ac8f6a57c9",
+  "ffmpeg_sha256": "bdf6aabffdba7411edff8d36c389d695257fcdf823d196020176e117612862f6",
+  "cases": [
+    {
+      "mode": "operators",
+      "shape": "ending",
+      "kind": "crossfade",
+      "maximum_error": 1,
+      "project_sha256": "ac23354d7326cf9362134f9afcbed327a333ed2387ef099246c7a492c59220ad",
+      "movie_sha256": "1f5e38b83b92e3e31f9f0603bb90cb750c516ee18f7355d72df1542bd4f98275"
+    },
+    {
+      "mode": "operators",
+      "shape": "ending",
+      "kind": "slide_lr",
+      "maximum_error": 1,
+      "project_sha256": "182565506528e3f6c75704a4a4c098666b599e117967aa66820745dfc33c56a3",
+      "movie_sha256": "a47e8e2a2fccd428c66bd132df05ddba795428ff1269e7bee7f569979d093440"
+    },
+    {
+      "mode": "operators",
+      "shape": "ending",
+      "kind": "zoom",
+      "maximum_error": 1,
+      "project_sha256": "d165989cbc52e34b4706b9ec87bb9efccbc0c641e5687a074e691d3ce6cdd524",
+      "movie_sha256": "bb56b75139ce750f36d51d3c6355579ffe08edc57384e82cb85f8339bfd710c5"
+    },
+    {
+      "mode": "operators",
+      "shape": "ending",
+      "kind": "dissolve",
+      "maximum_error": 1,
+      "project_sha256": "e42d5e3d8652981d5679c5be07f6473362ee1b28d25b24d555227b72bc23ef45",
+      "movie_sha256": "518c43e941341d31018f399e45cda226d61f40c79f16bd6e647a49fcfb4b83a3"
+    },
+    {
+      "mode": "operators",
+      "shape": "ending",
+      "kind": "wipe_lr",
+      "maximum_error": 1,
+      "project_sha256": "b81e4d297b039503971fd2616bd8fbca9a598b4b76f0d51557c27194d09ccf18",
+      "movie_sha256": "5b4661a40f4cdd1ff952409fe3528d3500d52a9c5b82b7617ec7e5bc1186513f"
+    },
+    {
+      "mode": "operators",
+      "shape": "starting",
+      "kind": "crossfade",
+      "maximum_error": 1,
+      "project_sha256": "31c53f932daa297e24ce5e89ca8d0aec0fca5db6155e144b5a67d840031940a2",
+      "movie_sha256": "72378614c31d2cc1ff52ec08047c20324a0413ba062b0d2dee7ef289e2ef2829"
+    },
+    {
+      "mode": "operators",
+      "shape": "starting",
+      "kind": "slide_lr",
+      "maximum_error": 1,
+      "project_sha256": "2557f8d5a2a237f82a8fe6a1ad18d16de5599462616984bdae133b4660f868c8",
+      "movie_sha256": "5917b99e7240b95b262f9b0268f1dea29671169c54e12f3ac150fb5543313c82"
+    },
+    {
+      "mode": "operators",
+      "shape": "starting",
+      "kind": "zoom",
+      "maximum_error": 1,
+      "project_sha256": "303fbb15f22bdb9baf07ccdc36c08e4f523c2462ed784eba699a0b152f6ac028",
+      "movie_sha256": "f54cb3e6085968703a97f21f387eeb9186ae221537583ec15e89f6d8396c7bac"
+    },
+    {
+      "mode": "operators",
+      "shape": "starting",
+      "kind": "dissolve",
+      "maximum_error": 1,
+      "project_sha256": "3b6cd486e11a8c5d21cb8a32a5bd75eb9ede54906741c5a2c1637aea8a7ddb0c",
+      "movie_sha256": "d0afabea1b8226e95f26afef2e952a8d20ce379381e8ec44b67e30f2a1238124"
+    },
+    {
+      "mode": "operators",
+      "shape": "starting",
+      "kind": "wipe_lr",
+      "maximum_error": 1,
+      "project_sha256": "f0ca81f0f5c77a1a3645e556ad6529e06ae7f7eb17d4537986b45594085a7b76",
+      "movie_sha256": "e521abc40a0777d7b73352a27c609daf57d93ad255ee7cd3ff333e57e3ae145a"
+    },
+    {
+      "mode": "operators",
+      "shape": "middle-gap",
+      "kind": "crossfade",
+      "maximum_error": 1,
+      "project_sha256": "5e8e244096f0c7b5f4a3d808596fd9561d24ce60e0081abff4fec9a871b24cac",
+      "movie_sha256": "2461f0c04e5844d5cb94b61c9110f41e2d7c1857cacc7b83e507eb0471839f4c"
+    },
+    {
+      "mode": "operators",
+      "shape": "middle-gap",
+      "kind": "slide_lr",
+      "maximum_error": 1,
+      "project_sha256": "f7302c415e4ee05dc7effb6f0512a6a0d52da0dca8ec7b5b3aa965625c58f4e7",
+      "movie_sha256": "613f7b08b2941ef8b3c7d2de848dd0ea402fec097efe7d0ff3922ba37165e5b9"
+    },
+    {
+      "mode": "operators",
+      "shape": "middle-gap",
+      "kind": "zoom",
+      "maximum_error": 1,
+      "project_sha256": "26dbbfe91feb371314d577590043fb64471ec53b5693fb89091e94dc2d7ebd32",
+      "movie_sha256": "c87a37ed8dc274328e5a6e56b64e7fa330dedffb0ea1c729eb1a92eb729b7751"
+    },
+    {
+      "mode": "operators",
+      "shape": "middle-gap",
+      "kind": "dissolve",
+      "maximum_error": 1,
+      "project_sha256": "234d0097b0dddb4adc3914ccdfd3c9f1cf73a2ec0c3312314e9daafded46f91d",
+      "movie_sha256": "abb0d39bb5ab1ef97cc9019105d2a7f7d8866d194d7bf1b1ea6ddc831d069e3e"
+    },
+    {
+      "mode": "operators",
+      "shape": "middle-gap",
+      "kind": "wipe_lr",
+      "maximum_error": 1,
+      "project_sha256": "9b086aee2c5ea0c8eb68528cab3c5e81c3232af8f6ee44a8caa79463228741bc",
+      "movie_sha256": "eaccdea231fc14a136ed41579ea026baf09ac622238c5fae75ae8dcbb32c7094"
+    },
+    {
+      "mode": "ordered-keys",
+      "shape": "complete",
+      "kind": "crossfade",
+      "maximum_error": 1,
+      "project_sha256": "f0f4e59cb3dc8a0333a96d3b190c07dc701dbff76e266759ff6817555d50d4d2",
+      "movie_sha256": "614c11bd1693f2824b462163841848d61999bbd188a8b7a97ee666ccc3cbf018"
+    },
+    {
+      "mode": "ordered-keys",
+      "shape": "complete",
+      "kind": "slide_lr",
+      "maximum_error": 1,
+      "project_sha256": "8083bd298f45e80d5cfa56a3311aba7a0f403de3a0211d6615f0e0e2be6741e6",
+      "movie_sha256": "7ea6f689b47bddca65205da235efda4525c64528a882762c7b2eff1ff5894d22"
+    }
+  ],
+  "frames": 408,
+  "values": 6684672,
+  "previews": 6,
+  "threshold_rgb8": 3,
+  "maximum_error": 1,
+  "failures": [],
+  "independent_reference": "Authored spatialRGB/geometry/chroma/ordered-scoped-key math; each side blends against the same stationary lower, transparent where absent. Full24-frame exports include ordinary before/after bodies. No Genesis reference renders.",
+  "owned_side_scratch_cleaned": true,
+  "authored_media": [
+    {
+      "path": "authored-0.mkv",
+      "sha256": "b4e21b4961f856c69934e3a140885e6bdea920e4ce823c0101bf818220ebfc3c"
+    },
+    {
+      "path": "authored-1.mkv",
+      "sha256": "08b02212f2ed21356ba47db8795fb2b16b0d90d028d65f1f45b902b89c459cff"
+    },
+    {
+      "path": "authored-2.mkv",
+      "sha256": "fb4b6b05a2ad2f815a63261aee34a1431a94093ebf5dcf4b94cccce6b1023c56"
+    }
+  ]
+}

@@ -1,0 +1,3032 @@
+{
+ "kinds": 51,
+ "video": [
+  "brightness",
+  "contrast",
+  "saturation",
+  "gamma",
+  "hue",
+  "white_balance",
+  "sharpen",
+  "blur",
+  "glow",
+  "vignette",
+  "grain",
+  "sepia",
+  "mono",
+  "invert",
+  "levels",
+  "lift_gamma_gain",
+  "crop",
+  "size_position",
+  "rotate",
+  "flip",
+  "mirror",
+  "chroma_key",
+  "mask",
+  "opacity",
+  "blend",
+  "text",
+  "timer",
+  "denoise",
+  "stabilize",
+  "lut3d",
+  "speed"
+ ],
+ "audio": [
+  "gain",
+  "pan",
+  "eq_3band",
+  "eq_10band",
+  "compressor",
+  "gate",
+  "normalize",
+  "reverb",
+  "delay",
+  "pitch",
+  "low_pass",
+  "high_pass",
+  "tremolo",
+  "bass",
+  "treble",
+  "notch",
+  "chorus",
+  "flanger",
+  "phaser",
+  "limiter"
+ ],
+ "params": [
+  {
+   "kind": "brightness",
+   "name": "level",
+   "label": "Brightness",
+   "range": [
+    0.0,
+    2.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "21": -1.0
+     },
+     "expected": {
+      "21": -1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.74,
+     "evaluated": {
+      "21": -0.26
+     },
+     "expected": {
+      "21": -0.26
+     }
+    },
+    {
+     "mode": "static",
+     "value": 2.0,
+     "evaluated": {
+      "21": 1.0
+     },
+     "expected": {
+      "21": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "contrast",
+   "name": "level",
+   "label": "Contrast",
+   "range": [
+    0.0,
+    2.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "22": 0.0
+     },
+     "expected": {
+      "22": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.74,
+     "evaluated": {
+      "22": 0.74
+     },
+     "expected": {
+      "22": 0.74
+     }
+    },
+    {
+     "mode": "static",
+     "value": 2.0,
+     "evaluated": {
+      "22": 2.0
+     },
+     "expected": {
+      "22": 2.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "saturation",
+   "name": "level",
+   "label": "Saturation",
+   "range": [
+    0.0,
+    2.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "23": 0.0
+     },
+     "expected": {
+      "23": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.74,
+     "evaluated": {
+      "23": 0.74
+     },
+     "expected": {
+      "23": 0.74
+     }
+    },
+    {
+     "mode": "static",
+     "value": 2.0,
+     "evaluated": {
+      "23": 2.0
+     },
+     "expected": {
+      "23": 2.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "gamma",
+   "name": "level",
+   "label": "Gamma",
+   "range": [
+    0.1,
+    3.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.1,
+     "evaluated": {
+      "56": 0.1
+     },
+     "expected": {
+      "56": 0.1
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.173,
+     "evaluated": {
+      "56": 1.173
+     },
+     "expected": {
+      "56": 1.173
+     }
+    },
+    {
+     "mode": "static",
+     "value": 3.0,
+     "evaluated": {
+      "56": 3.0
+     },
+     "expected": {
+      "56": 3.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 1.1102230246251565e-16
+  },
+  {
+   "kind": "hue",
+   "name": "shift",
+   "label": "Hue",
+   "range": [
+    -180.0,
+    180.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -180.0,
+     "evaluated": {
+      "51": -180.0
+     },
+     "expected": {
+      "51": -180.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -47,
+     "evaluated": {
+      "51": -47.0
+     },
+     "expected": {
+      "51": -47.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 180.0,
+     "evaluated": {
+      "51": 180.0
+     },
+     "expected": {
+      "51": 180.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "white_balance",
+   "name": "temperature",
+   "label": "Temperature",
+   "range": [
+    -100.0,
+    100.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -100.0,
+     "evaluated": {
+      "100": -1.0
+     },
+     "expected": {
+      "100": -1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -26,
+     "evaluated": {
+      "100": -0.26
+     },
+     "expected": {
+      "100": -0.26
+     }
+    },
+    {
+     "mode": "static",
+     "value": 100.0,
+     "evaluated": {
+      "100": 1.0
+     },
+     "expected": {
+      "100": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "white_balance",
+   "name": "tint",
+   "label": "Tint",
+   "range": [
+    -100.0,
+    100.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -100.0,
+     "evaluated": {
+      "30": 1.2,
+      "31": 0.6,
+      "32": 1.2
+     },
+     "expected": {
+      "30": 1.2,
+      "31": 0.6,
+      "32": 1.2
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -26,
+     "evaluated": {
+      "30": 1.052,
+      "31": 0.896,
+      "32": 1.052
+     },
+     "expected": {
+      "30": 1.052,
+      "31": 0.896,
+      "32": 1.052
+     }
+    },
+    {
+     "mode": "static",
+     "value": 100.0,
+     "evaluated": {
+      "30": 0.8,
+      "31": 1.4,
+      "32": 0.8
+     },
+     "expected": {
+      "30": 0.8,
+      "31": 1.4,
+      "32": 0.8
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "sharpen",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    2.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.74,
+     "evaluated": {
+      "48": 0.74
+     },
+     "expected": {
+      "48": 0.74
+     }
+    },
+    {
+     "mode": "static",
+     "value": 2.0,
+     "evaluated": {
+      "48": 2.0
+     },
+     "expected": {
+      "48": 2.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "blur",
+   "name": "radius",
+   "label": "Radius",
+   "range": [
+    0.0,
+    40.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 15,
+     "evaluated": {
+      "35": 15.0
+     },
+     "expected": {
+      "35": 15.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 40.0,
+     "evaluated": {
+      "35": 40.0
+     },
+     "expected": {
+      "35": 40.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "glow",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "67": 0.7
+     },
+     "expected": {
+      "67": 0.7
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "66": 0.37,
+      "67": 0.7
+     },
+     "expected": {
+      "66": 0.37,
+      "67": 0.7
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "66": 1.0,
+      "67": 0.7
+     },
+     "expected": {
+      "66": 1.0,
+      "67": 0.7
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {
+      "67": 0.7
+     },
+     "expected": {
+      "67": 0.7
+     }
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "glow",
+   "name": "threshold",
+   "label": "Threshold",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.7,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "66": 0.6
+     },
+     "expected": {
+      "66": 0.6
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.7,
+     "evaluated": {
+      "66": 0.6,
+      "67": 0.7
+     },
+     "expected": {
+      "66": 0.6,
+      "67": 0.7
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "66": 0.6,
+      "67": 0.37
+     },
+     "expected": {
+      "66": 0.6,
+      "67": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "66": 0.6,
+      "67": 1.0
+     },
+     "expected": {
+      "66": 0.6,
+      "67": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.7,
+     "evaluated": {
+      "67": 0.7
+     },
+     "expected": {
+      "67": 0.7
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "vignette",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.4,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.4,
+     "evaluated": {
+      "47": 0.4
+     },
+     "expected": {
+      "47": 0.4
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "47": 0.37
+     },
+     "expected": {
+      "47": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "47": 1.0
+     },
+     "expected": {
+      "47": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.4,
+     "evaluated": {
+      "47": 0.4
+     },
+     "expected": {
+      "47": 0.4
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "vignette",
+   "name": "softness",
+   "label": "Softness",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.5,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "47": 0.8,
+      "106": 0.0
+     },
+     "expected": {
+      "47": 0.8,
+      "106": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.5,
+     "evaluated": {
+      "47": 0.8
+     },
+     "expected": {
+      "47": 0.8
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "47": 0.8,
+      "106": 0.37
+     },
+     "expected": {
+      "47": 0.8,
+      "106": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "47": 0.8,
+      "106": 1.0
+     },
+     "expected": {
+      "47": 0.8,
+      "106": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.5,
+     "evaluated": {
+      "47": 0.4
+     },
+     "expected": {
+      "47": 0.4
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "grain",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.2,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.2,
+     "evaluated": {
+      "72": 0.2
+     },
+     "expected": {
+      "72": 0.2
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "72": 0.37
+     },
+     "expected": {
+      "72": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "72": 1.0
+     },
+     "expected": {
+      "72": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.2,
+     "evaluated": {
+      "72": 0.2
+     },
+     "expected": {
+      "72": 0.2
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "sepia",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "50": 2.0
+     },
+     "expected": {
+      "50": 2.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "50": 2.0,
+      "105": 0.37
+     },
+     "expected": {
+      "50": 2.0,
+      "105": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {
+      "50": 2.0
+     },
+     "expected": {
+      "50": 2.0
+     }
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "mono",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "50": 3.0
+     },
+     "expected": {
+      "50": 3.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "50": 3.0,
+      "105": 0.37
+     },
+     "expected": {
+      "50": 3.0,
+      "105": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {
+      "50": 3.0
+     },
+     "expected": {
+      "50": 3.0
+     }
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "invert",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "50": 1.0
+     },
+     "expected": {
+      "50": 1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "50": 1.0,
+      "105": 0.37
+     },
+     "expected": {
+      "50": 1.0,
+      "105": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {
+      "50": 1.0
+     },
+     "expected": {
+      "50": 1.0
+     }
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "levels",
+   "name": "black",
+   "label": "Black",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "54": 0.37
+     },
+     "expected": {
+      "54": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "error": "a visible clip uses an unsupported video filter",
+     "documented_refusal": "Levels Black at or above White"
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 2,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 1.1102230246251565e-16
+  },
+  {
+   "kind": "levels",
+   "name": "white",
+   "label": "White",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "error": "a visible clip uses an unsupported video filter",
+     "documented_refusal": "Levels Black at or above White"
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "55": 0.37
+     },
+     "expected": {
+      "55": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 2,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 1.1102230246251565e-16
+  },
+  {
+   "kind": "levels",
+   "name": "gamma",
+   "label": "Gamma",
+   "range": [
+    0.1,
+    3.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.1,
+     "evaluated": {
+      "56": 0.1
+     },
+     "expected": {
+      "56": 0.1
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.173,
+     "evaluated": {
+      "56": 1.173
+     },
+     "expected": {
+      "56": 1.173
+     }
+    },
+    {
+     "mode": "static",
+     "value": 3.0,
+     "evaluated": {
+      "56": 3.0
+     },
+     "expected": {
+      "56": 3.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 1.1102230246251565e-16
+  },
+  {
+   "kind": "lift_gamma_gain",
+   "name": "lift",
+   "label": "Lift",
+   "range": [
+    -1.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -1.0,
+     "evaluated": {
+      "24": -1.0,
+      "25": -1.0,
+      "26": -1.0
+     },
+     "expected": {
+      "24": -1.0,
+      "25": -1.0,
+      "26": -1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -0.26,
+     "evaluated": {
+      "24": -0.26,
+      "25": -0.26,
+      "26": -0.26
+     },
+     "expected": {
+      "24": -0.26,
+      "25": -0.26,
+      "26": -0.26
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "24": 1.0,
+      "25": 1.0,
+      "26": 1.0
+     },
+     "expected": {
+      "24": 1.0,
+      "25": 1.0,
+      "26": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "lift_gamma_gain",
+   "name": "gamma",
+   "label": "Gamma",
+   "range": [
+    0.1,
+    3.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.1,
+     "evaluated": {
+      "27": 0.1,
+      "28": 0.1,
+      "29": 0.1
+     },
+     "expected": {
+      "27": 0.1,
+      "28": 0.1,
+      "29": 0.1
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.173,
+     "evaluated": {
+      "27": 1.173,
+      "28": 1.173,
+      "29": 1.173
+     },
+     "expected": {
+      "27": 1.173,
+      "28": 1.173,
+      "29": 1.173
+     }
+    },
+    {
+     "mode": "static",
+     "value": 3.0,
+     "evaluated": {
+      "27": 3.0,
+      "28": 3.0,
+      "29": 3.0
+     },
+     "expected": {
+      "27": 3.0,
+      "28": 3.0,
+      "29": 3.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 1.1102230246251565e-16
+  },
+  {
+   "kind": "lift_gamma_gain",
+   "name": "gain",
+   "label": "Gain",
+   "range": [
+    0.0,
+    3.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "30": 0.0,
+      "31": 0.0,
+      "32": 0.0
+     },
+     "expected": {
+      "30": 0.0,
+      "31": 0.0,
+      "32": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.1099999999999999,
+     "evaluated": {
+      "30": 1.1099999999999999,
+      "31": 1.1099999999999999,
+      "32": 1.1099999999999999
+     },
+     "expected": {
+      "30": 1.1099999999999999,
+      "31": 1.1099999999999999,
+      "32": 1.1099999999999999
+     }
+    },
+    {
+     "mode": "static",
+     "value": 3.0,
+     "evaluated": {
+      "30": 3.0,
+      "31": 3.0,
+      "32": 3.0
+     },
+     "expected": {
+      "30": 3.0,
+      "31": 3.0,
+      "32": 3.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "crop",
+   "name": "left",
+   "label": "Left",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "79": 0.37
+     },
+     "expected": {
+      "79": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "79": 1.0
+     },
+     "expected": {
+      "79": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "crop",
+   "name": "top",
+   "label": "Top",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "102": 0.37
+     },
+     "expected": {
+      "102": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "102": 1.0
+     },
+     "expected": {
+      "102": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "crop",
+   "name": "right",
+   "label": "Right",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "103": 0.37
+     },
+     "expected": {
+      "103": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "103": 1.0
+     },
+     "expected": {
+      "103": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "crop",
+   "name": "bottom",
+   "label": "Bottom",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "104": 0.37
+     },
+     "expected": {
+      "104": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "104": 1.0
+     },
+     "expected": {
+      "104": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "size_position",
+   "name": "x",
+   "label": "PiP X",
+   "range": [
+    -1.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -1.0,
+     "evaluated": {
+      "6": -1.0
+     },
+     "expected": {
+      "6": -1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -0.26,
+     "evaluated": {
+      "6": -0.26
+     },
+     "expected": {
+      "6": -0.26
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "6": 1.0
+     },
+     "expected": {
+      "6": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "size_position",
+   "name": "y",
+   "label": "PiP Y",
+   "range": [
+    -1.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -1.0,
+     "evaluated": {
+      "7": -1.0
+     },
+     "expected": {
+      "7": -1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -0.26,
+     "evaluated": {
+      "7": -0.26
+     },
+     "expected": {
+      "7": -0.26
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "7": 1.0
+     },
+     "expected": {
+      "7": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "size_position",
+   "name": "w",
+   "label": "PiP W",
+   "range": [
+    0.0,
+    2.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "8": 0.0
+     },
+     "expected": {
+      "8": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.74,
+     "evaluated": {
+      "8": 0.74
+     },
+     "expected": {
+      "8": 0.74
+     }
+    },
+    {
+     "mode": "static",
+     "value": 2.0,
+     "evaluated": {
+      "8": 2.0
+     },
+     "expected": {
+      "8": 2.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "size_position",
+   "name": "h",
+   "label": "PiP H",
+   "range": [
+    0.0,
+    2.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "9": 0.0
+     },
+     "expected": {
+      "9": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.74,
+     "evaluated": {
+      "9": 0.74
+     },
+     "expected": {
+      "9": 0.74
+     }
+    },
+    {
+     "mode": "static",
+     "value": 2.0,
+     "evaluated": {
+      "9": 2.0
+     },
+     "expected": {
+      "9": 2.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "size_position",
+   "name": "rotation",
+   "label": "Rotation",
+   "range": [
+    -180.0,
+    180.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -180.0,
+     "evaluated": {
+      "108": -180.0
+     },
+     "expected": {
+      "108": -180.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -47,
+     "evaluated": {
+      "108": -47.0
+     },
+     "expected": {
+      "108": -47.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 180.0,
+     "evaluated": {
+      "108": 180.0
+     },
+     "expected": {
+      "108": 180.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "size_position",
+   "name": "opacity",
+   "label": "Opacity",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "4": 0.0
+     },
+     "expected": {
+      "4": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "4": 0.37
+     },
+     "expected": {
+      "4": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "rotate",
+   "name": "angle",
+   "label": "Angle",
+   "range": [
+    -180.0,
+    180.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": -180.0,
+     "evaluated": {
+      "33": -180.0
+     },
+     "expected": {
+      "33": -180.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": -47,
+     "evaluated": {
+      "33": -47.0
+     },
+     "expected": {
+      "33": -47.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 180.0,
+     "evaluated": {
+      "33": 180.0
+     },
+     "expected": {
+      "33": 180.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "flip",
+   "name": "vertical",
+   "label": "Vertical",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "49": 1.0
+     },
+     "expected": {
+      "49": 1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "49": 2.0
+     },
+     "expected": {
+      "49": 2.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {
+      "49": 1.0
+     },
+     "expected": {
+      "49": 1.0
+     }
+    }
+   ],
+   "distinct_evaluations": 2,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "mirror",
+   "name": "horizontal",
+   "label": "Horizontal",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "93": 1.0
+     },
+     "expected": {
+      "93": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {
+      "93": 1.0
+     },
+     "expected": {
+      "93": 1.0
+     }
+    }
+   ],
+   "distinct_evaluations": 2,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "chroma_key",
+   "name": "hue",
+   "label": "Key hue",
+   "range": [
+    0.0,
+    360.0
+   ],
+   "fallback": 120.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "36": 1.0,
+      "37": 1.0,
+      "38": 0.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "37": 1.0,
+      "38": 0.0,
+      "40": 0.25
+     }
+    },
+    {
+     "mode": "static",
+     "value": 120.0,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25
+     }
+    },
+    {
+     "mode": "static",
+     "value": 133,
+     "evaluated": {
+      "36": 1.0,
+      "39": 0.21666666666666679,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "39": 0.21666666666666679,
+      "40": 0.25
+     }
+    },
+    {
+     "mode": "static",
+     "value": 360.0,
+     "evaluated": {
+      "36": 1.0,
+      "37": 1.0,
+      "38": 0.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "37": 1.0,
+      "38": 0.0,
+      "40": 0.25
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 120.0,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25
+     }
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "chroma_key",
+   "name": "tolerance",
+   "label": "Tolerance",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.25,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.0
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.25,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.37
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "36": 1.0,
+      "40": 1.0
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.25,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "chroma_key",
+   "name": "softness",
+   "label": "Softness",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.1,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25,
+      "41": 0.0
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25,
+      "41": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.1,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25,
+      "41": 0.37
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25,
+      "41": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25,
+      "41": 1.0
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25,
+      "41": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.1,
+     "evaluated": {
+      "36": 1.0,
+      "40": 0.25
+     },
+     "expected": {
+      "36": 1.0,
+      "40": 0.25
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "mask",
+   "name": "feather",
+   "label": "Feather",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.1,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.1,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.37
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 1.0
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.1,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "mask",
+   "name": "invert",
+   "label": "Invert",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1,
+      "91": 1.0
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1,
+      "91": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     },
+     "expected": {
+      "85": 1.0,
+      "88": 0.5,
+      "89": 0.5,
+      "90": 0.1
+     }
+    }
+   ],
+   "distinct_evaluations": 2,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "opacity",
+   "name": "level",
+   "label": "Opacity",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "101": 0.0
+     },
+     "expected": {
+      "101": 0.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "101": 0.37
+     },
+     "expected": {
+      "101": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "blend",
+   "name": "mode",
+   "label": "Blend mode",
+   "range": [
+    0.0,
+    11.0
+   ],
+   "fallback": 0.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 4,
+     "evaluated": {
+      "5": 3.0
+     },
+     "expected": {
+      "5": 3.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 11.0,
+     "evaluated": {
+      "5": 11.0
+     },
+     "expected": {
+      "5": 11.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "hold",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "denoise",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 0.3,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {},
+     "expected": {}
+    },
+    {
+     "mode": "static",
+     "value": 0.3,
+     "evaluated": {
+      "65": 0.3
+     },
+     "expected": {
+      "65": 0.3
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "65": 0.37
+     },
+     "expected": {
+      "65": 0.37
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "65": 1.0
+     },
+     "expected": {
+      "65": 1.0
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 0.3,
+     "evaluated": {
+      "65": 0.3
+     },
+     "expected": {
+      "65": 0.3
+     }
+    }
+   ],
+   "distinct_evaluations": 4,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  },
+  {
+   "kind": "lut3d",
+   "name": "amount",
+   "label": "Amount",
+   "range": [
+    0.0,
+    1.0
+   ],
+   "fallback": 1.0,
+   "keyable": true,
+   "passed": true,
+   "cases": [
+    {
+     "mode": "static",
+     "value": 0.0,
+     "evaluated": {
+      "13": 2.0
+     },
+     "expected": {
+      "13": 2.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 1.0,
+     "evaluated": {
+      "13": 2.0,
+      "14": 1.0
+     },
+     "expected": {
+      "13": 2.0,
+      "14": 1.0
+     }
+    },
+    {
+     "mode": "static",
+     "value": 0.37,
+     "evaluated": {
+      "13": 2.0,
+      "14": 0.37
+     },
+     "expected": {
+      "13": 2.0,
+      "14": 0.37
+     }
+    },
+    {
+     "mode": "unset",
+     "value": 1.0,
+     "evaluated": {
+      "13": 2.0,
+      "14": 1.0
+     },
+     "expected": {
+      "13": 2.0,
+      "14": 1.0
+     }
+    }
+   ],
+   "distinct_evaluations": 3,
+   "keyed_interp": "linear",
+   "keyed_linear_worst": 0.0
+  }
+ ],
+ "failures": [],
+ "checks": 1466,
+ "documented_refusals": [
+  {
+   "kind": "levels",
+   "name": "black",
+   "value": 1.0,
+   "reason": "Levels Black at or above White",
+   "error": "a visible clip uses an unsupported video filter"
+  },
+  {
+   "kind": "levels",
+   "name": "white",
+   "value": 0.0,
+   "reason": "Levels Black at or above White",
+   "error": "a visible clip uses an unsupported video filter"
+  }
+ ],
+ "source_reads": [
+  {
+   "kind": "speed",
+   "rate": 0.1,
+   "worst": 0
+  },
+  {
+   "kind": "speed",
+   "rate": 1.0,
+   "worst": 0
+  },
+  {
+   "kind": "speed",
+   "rate": 1.5430000000000001,
+   "worst": 0
+  },
+  {
+   "kind": "speed",
+   "rate": 4.0,
+   "worst": 0
+  },
+  {
+   "kind": "speed",
+   "rate": 1.37,
+   "worst": 0
+  },
+  {
+   "kind": "stabilize",
+   "strength": 0.0,
+   "token_prefix": "<work>/",
+   "expected_prefix": "",
+   "passed": true
+  },
+  {
+   "kind": "stabilize",
+   "strength": 0.5,
+   "token_prefix": "STAB:0.5:<home>/gene",
+   "expected_prefix": "STAB:0.5:",
+   "passed": true
+  },
+  {
+   "kind": "stabilize",
+   "strength": 0.37,
+   "token_prefix": "STAB:0.37:<home>/gen",
+   "expected_prefix": "STAB:0.37:",
+   "passed": true
+  },
+  {
+   "kind": "stabilize",
+   "strength": 1.0,
+   "token_prefix": "STAB:1:<home>/genesi",
+   "expected_prefix": "STAB:1.0:",
+   "passed": true
+  }
+ ],
+ "curves": [
+  {
+   "mode": 0,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 1,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 2,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 3,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 4,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 5,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 6,
+   "frames": 17,
+   "worst": 2.220446049250313e-16
+  },
+  {
+   "mode": 7,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 8,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 9,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 10,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 11,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 12,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 13,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 14,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 15,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 16,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 17,
+   "frames": 17,
+   "worst": 1.1102230246251565e-16
+  },
+  {
+   "mode": 18,
+   "frames": 17,
+   "worst": 4.440892098500626e-16
+  },
+  {
+   "mode": 19,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 20,
+   "frames": 17,
+   "worst": 2.220446049250313e-16
+  },
+  {
+   "mode": 21,
+   "frames": 17,
+   "worst": 4.440892098500626e-16
+  },
+  {
+   "mode": 22,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 23,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 24,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 25,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 26,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 27,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 28,
+   "frames": 17,
+   "worst": 2.220446049250313e-16
+  },
+  {
+   "mode": 29,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 30,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 31,
+   "frames": 17,
+   "worst": 2.7755575615628914e-17
+  },
+  {
+   "mode": 32,
+   "frames": 17,
+   "worst": 5.551115123125783e-17
+  },
+  {
+   "mode": 33,
+   "frames": 17,
+   "worst": 2.220446049250313e-16
+  },
+  {
+   "mode": 34,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 35,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 36,
+   "frames": 17,
+   "worst": 0.0
+  },
+  {
+   "mode": 37,
+   "frames": 17,
+   "worst": 0.0
+  }
+ ],
+ "passed": true,
+ "binary_sha256": "92408c9f3a80b4040998cd2a532acac7a2f4c06634ada7496f77a796571fa26f"
+}
