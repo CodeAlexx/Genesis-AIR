@@ -1026,3 +1026,17 @@ stays one block per clip. Normalize stays body-capped for retimed graphs: with t
 48 kHz chain, `atempo` followed by `loudnorm` produced -75 to +336 frames relative to the
 `atempo`-only count over six inputs, outside the two-frame native-EOF proof; without retime
 `loudnorm` preserved the exact count for every tested length and frame size.
+
+**Exported MP4/MOV duration (FFmpeg 8).** `tests/audio_export_length.py` failed on the unmodified
+worker with system FFmpeg 8.0.1 (`duration_ts` 1584 for 1600 samples). The coded AAC was
+complete; the mov muxer declared the edit list in its 1000 Hz movie timescale (33 ms). The
+worker now sets `movie_timescale` to the audio rate: for 44.1 and 48 kHz sources the exported
+edit list, `mvhd` and probed duration equal the timeline count exactly (1600/4801/48001), and
+MKV (PCM24, FLAC) output decodes to identical samples as before.
+
+**Linux test sound goes only to private sinks.** Harnesses that can play
+(`playback_timing.py`, `window_playback.py`, `window_file_picker.py`, `audio_clock.py`,
+`genesis-audio-device`) refuse unless `AIR_PCM_OUTPUT_DEVICE` names a PipeWire null sink, or
+create and remove their own with `--private-sink` (`tests/audio_sink_guard.py`).
+`playback_timing.py --private-sink` passes on Linux (6 s: 180 pictures, no underruns or early
+pictures, 828 pixel checks).
