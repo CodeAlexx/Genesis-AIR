@@ -1,0 +1,370 @@
+module genesis.tests.long_project_media
+import std.draw as draw
+import std.editor as editor
+import std.editor_io as editor_io
+import std.files as files
+import std.path as path
+import std.text as text
+import "../src/app.ai" as app
+import "../src/commands.ai" as commands
+import "../src/provider.ai" as provider
+import "../src/timeline_media.ai" as timeline_media
+import "../src/typeface.ai" as typeface
+
+// Long-project validation on real media through the real worker (GENESIS_GCOMPOSE).
+// Sources come from the lane B generator: every picture carries a frame-number barcode in
+// its top strip (two rows of 24 cells: guard, bits 0..19, guards; the second row inverted),
+// so any program picture names the source frame it shows.
+//
+//   build KIND OUT.air IN LENGTH SOURCE [SOURCE2]
+//                       whole | multitrack | compound4k; every source placed from frame IN for
+//                       LENGTH frames (0 = to its end), so a segment starts at timeline 0
+//   segment PROJECT.air OUT.air START FINISH   copy with export range and playhead set
+//   seeks PROJECT.air COUNT SEED REPORT.tsv [OFFSET]  program pictures at random and patterned
+//                                              positions; every barcode must match
+//   cycles PROJECT.air ROOT COUNT             save/reopen identity on the real provider
+
+fn say(line: str) -> unit effects {io.write} {
+  io.write(line)
+  io.write("\n")
+}
+
+fn number(value: i64) -> string effects {alloc} { string.from_int(value) }
+
+fn state_at(scratch: str) -> result<app.App, string> effects {alloc, env, fs.meta, fs.read, fs.write, time} {
+  let worker: string = match env.get("GENESIS_GCOMPOSE") {
+    some(value) => value,
+    none => { return result.err(string.copy("GENESIS_GCOMPOSE must name the worker")) },
+  }
+  let _ = files.mkdirs(scratch)
+  var engine: provider.Provider = provider.gcompose(str.view(worker), scratch)
+  if not provider.available(engine) { return result.err(string.copy("the worker is not available")) }
+  match provider.isolate_media(engine) { ok(_) => {}, err(problem) => { return result.err(problem) }, }
+  var state: app.App = app.app(engine)
+  app.set_fonts(state, typeface.search_paths())
+  result.ok(state)
+}
+
+// ---- barcode ------------------------------------------------------------------------
+
+fn luma(picture: ref<draw.Surface>, x: u32, y: u32) -> i64 effects {} {
+  var sum: i64 = 0
+  var count: i64 = 0
+  var dy: u32 = 0
+  loop { if dy >= 3 { break }
+    var dx: u32 = 0
+    loop { if dx >= 3 { break }
+      if x + dx >= 1 and y + dy >= 1 {
+        match draw.surface_pixel(picture, x + dx - 1, y + dy - 1) {
+          some(pixel) => {
+            let r: i64 = cast.wrap(pixel.r)
+            let g: i64 = cast.wrap(pixel.g)
+            let b: i64 = cast.wrap(pixel.b)
+            sum = sum + (r + g + b) / 3
+            count = count + 1
+          },
+          none => {},
+        }
+      }
+      dx = dx + 1 }
+    dy = dy + 1 }
+  if count == 0 { -1 } else { sum / count }
+}
+
+// The frame number in the code strip of a picture placed at x0,y0 with size w x h, or -1
+// when any guard or complement check fails (a damaged or absent strip never reads as a
+// wrong number).
+pub fn decode(picture: ref<draw.Surface>, x0: u32, y0: u32, w: u32, h: u32) -> i64 effects {} {
+  let strip: u32 = h / 22 / 2 * 2
+  if strip < 4 or w < 48 { return -1 }
+  let top: u32 = y0 + strip / 4
+  let bottom: u32 = y0 + strip * 3 / 4
+  let margin: i64 = 40
+  var value: i64 = 0
+  var cell: u32 = 0
+  loop { if cell >= 24 { break }
+    let x: u32 = x0 + (2 * cell + 1) * w / 48
+    let a: i64 = luma(picture, x, top)
+    let b: i64 = luma(picture, x, bottom)
+    if a < 0 or b < 0 { return -1 }
+    let white: bool = cell == 0 or cell == 22
+    let black: bool = cell == 21 or cell == 23
+    if white { if a < 128 + margin or b > 128 - margin { return -1 } }
+    else if black { if a > 128 - margin or b < 128 + margin { return -1 } }
+    else {
+      let spread: i64 = (a - 128) + (b - 128)
+      if spread > 2 * margin or spread < 0 - 2 * margin { return -1 }
+      if a - 128 < margin and 128 - a < margin { return -1 }
+      if a > 128 { value = value + (1 << cast.wrap(cell - 1)) }
+    }
+    cell = cell + 1 }
+  value
+}
+
+// ---- projects -----------------------------------------------------------------------
+
+fn import_source(state: ref<app.App>, media: str, name: str) -> result<u64, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
+  var imported: commands.Result = commands.import_media(state, media, name)
+  if not imported.ok { return result.err(commands.message(imported)) }
+  result.ok(imported.value)
+}
+
+fn source_fps(doc: ref<editor.Document>, id: u64) -> f64 effects {} {
+  match editor.source_slot(doc, id) {
+    none => 0.0,
+    some(slot) => struct.get(array.borrow(struct.borrow(doc, field=sources), slot), field=fps),
+  }
+}
+
+fn build(kind: str, out: str, start: i64, wanted: i64, first: str, second: str, scratch: str) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
+  var state: app.App = match state_at(scratch) { ok(value) => value, err(problem) => { say(str.view(problem))
+    return 1 }, }
+  let compound: bool = str.eq(kind, "compound4k")
+  let base: string = if compound { string.copy(second) } else { string.copy(first) }
+  let overlay: string = if compound { string.copy(first) } else { string.copy(second) }
+  let main_id: u64 = match import_source(state, str.view(base), "long base") { ok(v) => v, err(p) => { say(str.view(p))
+    return 1 }, }
+  let doc: ref<editor.Document> = struct.borrow(state, field=document)
+  let available: i64 = editor.source_frames(doc, main_id) - start
+  if available <= 0 { say("IN is beyond the source")
+    return 1 }
+  let frames: i64 = if wanted > 0 and wanted < available { wanted } else { available }
+  let fps: f64 = source_fps(doc, main_id)
+  let width: u32 = if str.eq(kind, "compound4k") { 3840 } else { 1920 }
+  let height: u32 = if str.eq(kind, "compound4k") { 2160 } else { 1080 }
+  // The sequence takes the base source's own rate (60 or 60000/1001) before any clip lands.
+  if not editor.set_sequence_format(doc, doc.active, width, height, fps) { say("sequence format refused")
+    return 1 }
+  var placed: commands.Result = commands.append_source(state, main_id, start, frames)
+  if not placed.ok { say(str.view(commands.message(placed)))
+    return 1 }
+  say(str.view(text.concat("base frames ", str.view(number(frames)))))
+  if not str.eq(kind, "whole") {
+    let upper_id: u64 = match import_source(state, str.view(overlay), "long overlay") { ok(v) => v, err(p) => { say(str.view(p))
+      return 1 }, }
+    let upper_frames: i64 = editor.source_frames(struct.borrow(state, field=document), upper_id) - start
+    let length: i64 = if upper_frames < frames { upper_frames } else { frames }
+    if length <= 0 { say("IN is beyond the overlay source")
+      return 1 }
+    var lane: commands.Result = commands.add_track(state, editor.track_video(), "V2")
+    if not lane.ok { say(str.view(commands.message(lane)))
+      return 1 }
+    var pip: commands.Result = commands.insert_clip(state, lane.value, upper_id, start, length, 0)
+    if not pip.ok { say(str.view(commands.message(pip)))
+      return 1 }
+    let _ = editor.set_clip_streams(struct.borrow(state, field=document), pip.value, editor.streams_video())
+    var placement: commands.Result = commands.add_filter(state, pip.value, "size_position")
+    if not placement.ok { say(str.view(commands.message(placement)))
+      return 1 }
+    let _ = commands.set_filter_param(state, placement.value, "x", 0.55)
+    let _ = commands.set_filter_param(state, placement.value, "y", 0.55)
+    let _ = commands.set_filter_param(state, placement.value, "w", 0.35)
+    let _ = commands.set_filter_param(state, placement.value, "h", 0.35)
+    // Cuts every five minutes on the base lanes and a title on every second piece.
+    // Cuts every five minutes of SOURCE time, so a segment built from IN cuts where the whole
+    // project would.
+    let step: i64 = cast.sat(fps * 300.0)
+    var at: i64 = step - start % step
+    loop { if at >= frames { break }
+      let _ = commands.seek(state, at)
+      let _ = commands.split_at_playhead(state)
+      at = at + step }
+    var index: u64 = 0
+    var titled: u64 = 0
+    loop { if index >= editor.clip_count(struct.borrow(state, field=document)) { break }
+      let clip: editor.Clip = match editor.clip_at(struct.borrow(state, field=document), index) { none => { break }, some(v) => v, }
+      index = index + 1
+      if clip.track != app.default_video_track(state) or index % 2 == 0 { continue }
+      var title: commands.Result = commands.add_filter(state, clip.id, "text")
+      if not title.ok { continue }
+      let _ = commands.set_filter_text_param(state, title.value, "content",
+        str.view(text.concat("Part ", str.view(number(cast.wrap(titled))))))
+      titled = titled + 1 }
+    let _ = commands.seek(state, 0)
+  }
+  var saved: commands.Result = commands.save_project(state, out)
+  if not saved.ok { say(str.view(commands.message(saved)))
+    return 1 }
+  say(str.view(text.concat("clips ", str.view(number(cast.wrap(editor.clip_count(struct.borrow(state, field=document))))))))
+  say(str.view(text.concat("duration ", str.view(number(editor.duration(struct.borrow(state, field=document)))))))
+  0
+}
+
+fn segment(project: str, out: str, start: i64, finish: i64, scratch: str) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
+  var state: app.App = match state_at(scratch) { ok(value) => value, err(problem) => { say(str.view(problem))
+    return 1 }, }
+  var opened: commands.Result = commands.open_linked_project(state, project)
+  if not opened.ok { say(str.view(commands.message(opened)))
+    return 1 }
+  var ranged: commands.Result = commands.set_project_range(state, start, finish)
+  if not ranged.ok { say(str.view(commands.message(ranged)))
+    return 1 }
+  let _ = commands.seek(state, start)
+  var saved: commands.Result = commands.save_project(state, out)
+  if not saved.ok { say(str.view(commands.message(saved)))
+    return 1 }
+  0
+}
+
+// ---- seeks --------------------------------------------------------------------------
+
+fn next_random(x0: u64) -> u64 effects {} {
+  var x: u64 = x0
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  x
+}
+
+fn seeks(project: str, count: u64, seed_value: u64, report: str, offset: i64, scratch: str) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
+  var state: app.App = match state_at(scratch) { ok(value) => value, err(problem) => { say(str.view(problem))
+    return 1 }, }
+  var opened: commands.Result = commands.open_linked_project(state, project)
+  if not opened.ok { say(str.view(commands.message(opened)))
+    return 1 }
+  let total: i64 = editor.duration(struct.borrow(state, field=document))
+  if total <= 2 { say("project is empty")
+    return 1 }
+  let width: u32 = 640
+  let height: u32 = 360
+  let output: string = provider.preview_path(struct.borrow(state, field=provider))
+  var cache: timeline_media.RenderCache = timeline_media.render_cache(struct.borrow(state, field=fonts))
+  timeline_media.configure_preview(struct.borrow(state, field=document), cache)
+  var rows: string = string.copy("index\tkind\trequested\tdecoded\tok\tms\n")
+  var seed: u64 = if seed_value == 0 { 88172645463325252 } else { seed_value }
+  var failures: u64 = 0
+  var index: u64 = 0
+  var previous: i64 = 0
+  loop { if index >= count { break }
+    // Patterns: random jumps, the next frame, a repeat, a step back, the ends.
+    let pattern: u64 = index % 8
+    seed = next_random(seed)
+    let random: i64 = cast.wrap(seed % cast.wrap(total))
+    let requested: i64 = if pattern == 1 { if previous + 1 < total { previous + 1 } else { 0 } }
+      else if pattern == 2 { previous }
+      else if pattern == 3 { if previous > 0 { previous - 1 } else { 0 } }
+      else if pattern == 5 and index % 16 == 5 { total - 1 }
+      else if pattern == 5 { 0 }
+      else { random }
+    let kind: str = if pattern == 1 { "next" } else if pattern == 2 { "repeat" } else if pattern == 3 { "back" }
+      else if pattern == 5 { "end" } else { "jump" }
+    let began: u64 = time.monotonic_ns()
+    var decoded: i64 = -2
+    match timeline_media.frame_plan(struct.borrow(state, field=document), requested, "PREVIEW",
+        str.view(output), str.view(output), cache) {
+      err(problem) => { say(str.view(problem)) },
+      ok(plan) => {
+        var lines: array<string> = plan
+        var picture: provider.Frame = provider.program_plan(struct.borrow(state, field=provider),
+          lines, width, height, cache.width, cache.height)
+        timeline_media.cleanup_plan(str.view(output))
+        if provider.frame_ok(picture) {
+          var pixels: draw.Surface = provider.take_pixels(picture)
+          decoded = decode(pixels, 0, 0, pixels.width, pixels.height)
+        }
+      },
+    }
+    let spent: u64 = (time.monotonic_ns() - began) / 1000000
+    let good: bool = decoded == requested + offset
+    if not good { failures = failures + 1 }
+    string.append(rows, str.view(number(cast.wrap(index))))
+    string.append(rows, "\t")
+    string.append(rows, kind)
+    string.append(rows, "\t")
+    string.append(rows, str.view(number(requested)))
+    string.append(rows, "\t")
+    string.append(rows, str.view(number(decoded)))
+    string.append(rows, if good { "\t1\t" } else { "\t0\t" })
+    string.append(rows, str.view(number(cast.wrap(spent))))
+    string.append(rows, "\n")
+    previous = requested
+    index = index + 1 }
+  match files.write_text(report, str.view(rows)) { ok(_) => {}, err(_) => { say("report could not be written")
+    return 1 }, }
+  say(str.view(text.concat("seeks ", str.view(number(cast.wrap(count))))))
+  say(str.view(text.concat("mismatches ", str.view(number(cast.wrap(failures))))))
+  if failures == 0 { 0 } else { 1 }
+}
+
+// ---- save/reopen cycles -------------------------------------------------------------
+
+fn encoded(doc: ref<editor.Document>) -> string effects {alloc} {
+  match editor_io.encode(doc) { ok(value) => value, err(_) => string.copy("ENCODE_FAILED"), }
+}
+
+fn cycles(project: str, root: str, count: u64, scratch: str) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
+  var state: app.App = match state_at(scratch) { ok(value) => value, err(problem) => { say(str.view(problem))
+    return 1 }, }
+  var opened: commands.Result = commands.open_linked_project(state, project)
+  if not opened.ok { say(str.view(commands.message(opened)))
+    return 1 }
+  let _ = files.mkdirs(root)
+  var failures: u64 = 0
+  var cycle: u64 = 0
+  var save_ms: u64 = 0
+  var open_ms: u64 = 0
+  loop { if cycle >= count { break }
+    // An edit every cycle: a marker at a moving frame, so each round trip carries new state.
+    let at: i64 = cast.wrap(cycle * 997 % 100000)
+    let _ = commands.add_marker(state, at, str.view(text.concat("cycle ", str.view(number(cast.wrap(cycle))))))
+    let target: string = path.join(root, str.view(text.concat("cycle-", text.concat(str.view(number(cast.wrap(cycle))), ".air"))))
+    let before: string = encoded(struct.borrow(state, field=document))
+    var began: u64 = time.monotonic_ns()
+    var saved: commands.Result = commands.save_project(state, str.view(target))
+    save_ms = save_ms + (time.monotonic_ns() - began) / 1000000
+    if not saved.ok { failures = failures + 1
+      say(str.view(commands.message(saved)))
+      break }
+    let bytes_before: string = match files.read_text(str.view(target)) { ok(v) => v, err(_) => string.new(), }
+    began = time.monotonic_ns()
+    var reopened: commands.Result = commands.open_linked_project(state, str.view(target))
+    open_ms = open_ms + (time.monotonic_ns() - began) / 1000000
+    if not reopened.ok { failures = failures + 1
+      say(str.view(commands.message(reopened)))
+      break }
+    let after: string = encoded(struct.borrow(state, field=document))
+    if not str.eq(str.view(after), str.view(before)) { failures = failures + 1
+      say(str.view(text.concat("reopen changed the document at cycle ", str.view(number(cast.wrap(cycle)))))) }
+    // An unchanged save reproduces the file bytes.
+    let again: string = path.join(root, "unchanged.air")
+    var resaved: commands.Result = commands.save_project(state, str.view(again))
+    let bytes_after: string = match files.read_text(str.view(again)) { ok(v) => v, err(_) => string.copy("MISSING"), }
+    if not resaved.ok or not str.eq(str.view(bytes_after), str.view(bytes_before)) { failures = failures + 1
+      say(str.view(text.concat("unchanged save differs at cycle ", str.view(number(cast.wrap(cycle)))))) }
+    cycle = cycle + 1 }
+  say(str.view(text.concat("cycles ", str.view(number(cast.wrap(cycle))))))
+  say(str.view(text.concat("failures ", str.view(number(cast.wrap(failures))))))
+  say(str.view(text.concat("save_ms_total ", str.view(number(cast.wrap(save_ms))))))
+  say(str.view(text.concat("open_ms_total ", str.view(number(cast.wrap(open_ms))))))
+  if failures == 0 { 0 } else { 1 }
+}
+
+pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, net, process, time} {
+  if view.len(args) < 3 { say("long_project_media build|segment|seeks|cycles ...")
+    return 2 }
+  let verb: str = view.get(args, 1)
+  let scratch: string = match env.get("GENESIS_LONG_SCRATCH") { some(v) => v, none => string.copy("long-scratch"), }
+  if str.eq(verb, "build") and view.len(args) >= 7 {
+    let start: i64 = match text.parse_i64(view.get(args, 4)) { some(v) => v, none => { return 2 }, }
+    let length: i64 = match text.parse_i64(view.get(args, 5)) { some(v) => v, none => { return 2 }, }
+    let second: string = if view.len(args) > 7 { string.copy(view.get(args, 7)) } else { string.new() }
+    return build(view.get(args, 2), view.get(args, 3), start, length, view.get(args, 6), str.view(second), str.view(scratch))
+  }
+  if str.eq(verb, "segment") and view.len(args) == 6 {
+    let start: i64 = match text.parse_i64(view.get(args, 4)) { some(v) => v, none => { return 2 }, }
+    let finish: i64 = match text.parse_i64(view.get(args, 5)) { some(v) => v, none => { return 2 }, }
+    return segment(view.get(args, 2), view.get(args, 3), start, finish, str.view(scratch))
+  }
+  if str.eq(verb, "seeks") and (view.len(args) == 6 or view.len(args) == 7) {
+    let count: u64 = match text.parse_u64(view.get(args, 3)) { some(v) => v, none => { return 2 }, }
+    let seed: u64 = match text.parse_u64(view.get(args, 4)) { some(v) => v, none => { return 2 }, }
+    let offset: i64 = if view.len(args) == 7 { match text.parse_i64(view.get(args, 6)) { some(v) => v, none => { return 2 }, } } else { 0 }
+    return seeks(view.get(args, 2), count, seed, view.get(args, 5), offset, str.view(scratch))
+  }
+  if str.eq(verb, "cycles") and view.len(args) == 5 {
+    let count: u64 = match text.parse_u64(view.get(args, 4)) { some(v) => v, none => { return 2 }, }
+    return cycles(view.get(args, 2), view.get(args, 3), count, str.view(scratch))
+  }
+  say("unknown or incomplete command")
+  2
+}
