@@ -68,6 +68,9 @@ fn worker_path() -> string effects {alloc, env, fs.meta, fs.read} {
       let build_dir: string = path.dirname(str.view(executable))
       let packaged: string = path.join(build_dir, "genesis-gcompose.exe")
       match files.exists(packaged) { ok(found) => { if found { return packaged } }, err(_) => {}, }
+      // The same packaged layout on Linux: the worker beside the executable, without ".exe".
+      let packaged_unix: string = path.join(build_dir, "genesis-gcompose")
+      match files.exists(packaged_unix) { ok(found) => { if found { return packaged_unix } }, err(_) => {}, }
 
       let project_dir: string = path.dirname(str.view(build_dir))
       let sibling: string = path.join(str.view(path.dirname(str.view(project_dir))),
