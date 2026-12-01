@@ -230,6 +230,7 @@ if ($RunTests) { $sources += ,@('bidi-layout', 'tests/bidi_layout.ai') }
 if ($RunTests) { $sources += ,@('long-project-cycles', 'tests/long_project_cycles.ai') }
 if ($RunTests) { $sources += ,@('transition-controls', 'tests/transition_controls.ai') }
 if ($RunTests) { $sources += ,@('transition-controls-media', 'tests/transition_controls_media.ai') }
+if ($RunTests) { $sources += ,@('effect-wire', 'tests/effect_wire.ai') }
 if ($RunTests) { $sources += ,@('filter-transactions', 'tests/filter_transactions.ai') }
 if ($RunTests) { $sources += ,@('channel-deadlines', 'tests/channel_deadlines.ai') }
 if ($RunTests) { $sources += ,@('channel-read-first', 'tests/channel_read_first.ai') }
@@ -312,6 +313,7 @@ if ($RunTests) { $targets += @('genesis-bidi-layout') }
 if ($RunTests) { $targets += @('genesis-long-project-cycles') }
 if ($RunTests) { $targets += @('genesis-transition-controls') }
 if ($RunTests) { $targets += @('genesis-transition-controls-media') }
+if ($RunTests) { $targets += @('genesis-effect-wire') }
 if ($RunTests) { $targets += @('genesis-filter-transactions') }
 & $cmake --build $build --config Release --target @targets -- /m
 if ($LASTEXITCODE -ne 0) { throw 'Native Windows build failed.' }

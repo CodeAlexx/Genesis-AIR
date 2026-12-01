@@ -286,6 +286,22 @@ try {
     & python (Join-Path $PSScriptRoot 'pip_rotation.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
       --report (Join-Path $reports 'pip-rotation.json')
     if ($LASTEXITCODE -ne 0) { throw 'Rotated picture-in-picture and transition-side acceptance failed.' }
+    $effectWork = Join-Path $reports 'effect-params-work'
+    foreach ($phase in @('prepare', 'wire', 'pixels', 'order', 'curves')) {
+      & python (Join-Path $PSScriptRoot 'effect_params.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+        --client (Join-Path $Bin 'genesis-effect-wire.exe') --work $effectWork --phase $phase `
+        --report (Join-Path $reports "effect-params-$phase.json")
+      if ($LASTEXITCODE -ne 0) { throw "Picture parameter/order/curve acceptance failed ($phase)." }
+    }
+    & python (Join-Path $PSScriptRoot 'base_side_transitions.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --previews --report (Join-Path $reports 'base-side-transitions.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Bottom-seam composed side acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'compound_transition_sides.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --report (Join-Path $reports 'compound-transition-sides.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Compound transition side acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'stabgroup_protocol.py') --worker $worker `
+      --report (Join-Path $reports 'stabgroup-protocol.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Compound Stabilize warp protocol acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'transition_clips.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Per-clip transition preview/master acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'audio_export_length.py') --worker $worker

@@ -716,6 +716,30 @@ def main():
                         "--report", Path(temporary) / "upper-transition-media.json"], env)
             assert done.returncode == 0, done.stdout + done.stderr
             print("  upper transition media: complete lower-gap masters and ordered side previews")
+        with TemporaryDirectory(prefix="genesis-effect-params-") as temporary:
+            env = dict(os.environ, AIR_STDLIB=str(stdlib))
+            client = Path(temporary) / "genesis-effect-wire"
+            done = run([airc, "build", HERE / "effect_wire.ai", "--mode", "release", "-o", client], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            for phase in ("prepare", "wire", "pixels", "order", "curves"):
+                done = run([sys.executable, HERE / "effect_params.py", "--binary", binary.resolve(), "--client", client,
+                            "--worker", worker.resolve(), "--work", Path(temporary) / "work", "--phase", phase,
+                            "--report", Path(temporary) / f"effect-params-{phase}.json"], env)
+                assert done.returncode == 0, done.stdout + done.stderr
+            print("  picture parameters: schema walk, evaluated wire, per-value masters/previews, stack order and 38 curves")
+            done = run([sys.executable, HERE / "base_side_transitions.py", "--binary", binary.resolve(),
+                        "--worker", worker.resolve(), "--previews",
+                        "--report", Path(temporary) / "base-side-transitions.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  bottom-seam sides: Blend/PiP/rotation/Chroma key composed against a transparent lower")
+            done = run([sys.executable, HERE / "compound_transition_sides.py", "--binary", binary.resolve(),
+                        "--worker", worker.resolve(), "--report", Path(temporary) / "compound-transition-sides.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  compound transition sides: bottom and upper seams, all kinds")
+            done = run([sys.executable, HERE / "stabgroup_protocol.py", "--worker", worker.resolve(),
+                        "--report", Path(temporary) / "stabgroup-protocol.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  compound Stabilize warp protocol: file and snapshot forms, refusals and recovery")
 
     print("genesis-air: tests complete")
     return 1 if args.media and real_blocked else 0
