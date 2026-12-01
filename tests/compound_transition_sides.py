@@ -72,6 +72,23 @@ def document(paths, kind, upper):
                 names=[kind])
 
 
+def ties(code, frame):
+    """Pixels exactly on a hard mask threshold (iris radius, clock angle, barn-door edge):
+    the compositor's float32/relaxed-math comparison may resolve them either way."""
+    if code not in (8, 9, 10) or not 9 <= frame < 15:
+        return np.zeros((H, W), bool)
+    t = (frame - 9) / 6
+    y, x = np.mgrid[:H, :W]
+    nx, ny = x / W - 0.5, y / H - 0.5
+    if code == 8:
+        metric, limit = np.hypot(nx, ny), t * 0.72
+    elif code == 9:
+        metric, limit = (np.arctan2(nx, -ny) + np.pi) / (2 * np.pi), t
+    else:
+        metric, limit = np.abs(nx), t * 0.5
+    return np.abs(metric - limit) < 1e-6
+
+
 def reference(code, frame, upper, shift=0.0):
     a = np.concatenate((pattern(0) / 255.0, np.ones((H, W, 1))), -1)
     b = np.concatenate((pattern(1) / 255.0, np.ones((H, W, 1))), -1)
@@ -134,7 +151,15 @@ def main():
                 actual = np.frombuffer(raw, np.uint8).reshape(24, H, W, 3).astype(np.int16)
                 worst, control = 0, None
                 for frame in range(24):
-                    error = int(np.abs(actual[frame] - reference(code, frame, upper)).max())
+                    tie = ties(code, frame)
+                    per_pixel = np.abs(actual[frame] - reference(code, frame, upper)).max(-1)
+                    if tie.any():
+                        # Either whole side is accepted on an exact threshold tie.
+                        a = np.abs(actual[frame] - reference(code, 8, upper)).max(-1)
+                        b = np.abs(actual[frame] - reference(code, 15, upper)).max(-1)
+                        per_pixel = np.where(tie, np.minimum(np.minimum(a, b), per_pixel), per_pixel)
+                        report['tie_pixels'] = report.get('tie_pixels', 0) + int(tie.sum())
+                    error = int(per_pixel.max())
                     assert error <= 3, (upper, kind, frame, error)
                     worst = max(worst, error)
                     report['frames'] += 1

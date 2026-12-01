@@ -96,8 +96,9 @@ def fixture():
 
 def picture_box(screen, monitor, origin):
     """Bounding box of the drawn program picture inside the monitor area (non-black)."""
-    left, top, right, bottom = (int(monitor[0] + origin[0]), int(monitor[1] + origin[1]),
-                                int(monitor[2] + origin[0]), int(monitor[3] + origin[1]))
+    # paint_monitor draws the picture inside (left+6, top+30)-(right-6, bottom-72).
+    left, top, right, bottom = (int(monitor[0] + 6 + origin[0]), int(monitor[1] + 30 + origin[1]),
+                                int(monitor[2] - 6 + origin[0]), int(monitor[3] - 72 + origin[1]))
     region = screen[top:bottom, left:right]
     target = np.array(QUADS[3])
     grey = np.abs(region - target).max(-1) <= 2
