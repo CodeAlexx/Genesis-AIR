@@ -16,6 +16,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import numpy as np
+
 from filter_order import run
 from media_runtime import tool
 import title_fonts
@@ -64,8 +66,13 @@ def main():
             return doc
 
         def decode(path, frame=0):
-            return run([ffmpeg, "-nostdin", "-v", "error", "-i", path, "-vf", f"select=eq(n\\,{frame})",
-                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+            # The 16-bit master holds exact 8-to-16-bit expansions (v * 257). Read it at 16 bits and
+            # round every sample to 8 bits exactly, round(v * 255 / 65535), so the background reads BG
+            # (ffmpeg's own rgb24 conversion reads 140 * 257 as 141).
+            wide = run([ffmpeg, "-nostdin", "-v", "error", "-i", path, "-vf", f"select=eq(n\\,{frame})",
+                        "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb48le", "pipe:1"])
+            samples = np.frombuffer(wide, dtype="<u2").astype(np.uint32)
+            return ((samples * 255 + 32767) // 65535).astype(np.uint8).tobytes()
 
         def render(name, params, frame=0, **extra):
             doc = document(params, frame, **extra)
