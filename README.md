@@ -1529,8 +1529,10 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
 - Both build scripts apply the shared `patches/air-editor.patch` overlay to the pinned
   SDK. Split preserves filter instances, full automation curves and representable source
   offsets. Cuts with fractional source phases, cuts inside active scalar fades,
-  animated speed/fade lengths, or enabled Timer/Delay/Reverb refuse with
-  `GA_SPLIT_CONTEXT`; document and undo/redo remain unchanged. Head/tail trims now
+  animated speed/fade lengths, or enabled Delay/Reverb refuse with
+  `GA_SPLIT_CONTEXT`; document and undo/redo remain unchanged. A Timer keeps counting
+  across Split and head trims through its `origin` parameter (AIR `std.ui.editor`
+  work/gen-D). Head/tail trims now
   preserve representable forward/reverse source samples and complete clip-local
   automation curves. An unsupported phase, partial edited fade or temporal effect
   context refuses with `GA_TRIM_CONTEXT`; refusals and clamped no-ops preserve redo.
@@ -1557,7 +1559,8 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
   canvases still cost substantial memory and computation. A short headless comparison
   improves serial preparation from 1.175 to 12.928 pictures/s, excluding audio and native
   presentation; responsive compound 4K60 remains unproved. Parent
-  Stabilize refuses with `GA_VIDEO_NESTED_HISTORY` until group history is available.
+  Stabilize renders once analyzed (the group picture is warped with `STABGROUP`); a
+  never-analyzed parent Stabilize refuses with `GA_VIDEO_NESTED_HISTORY`.
   Direct and compound waveforms now show processed stereo audio, including child mixing,
   parent effects, trims and rate. Content changes invalidate peaks; viewport-only
   requests reuse them, and held pictures show silence. Cold changed buses still

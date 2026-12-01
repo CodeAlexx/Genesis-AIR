@@ -230,7 +230,7 @@ pixel/frame/cursor checks, and the monitor/timeline identity checks remain green
 | Status | Kinds | Remaining gate or implementation |
 |---|---|---|
 | Mapped to the worker wire | brightness, contrast, saturation, gamma, hue, sharpen, blur, glow, grain, levels, lift_gamma_gain, rotate, flip, mirror, denoise | Upper-clip brightness now has two- and three-lane preview/MP4 pixel gates proving lower clips stay unchanged. Pixel change and preview/export parity for the remaining parameter values and animation are still required. Since 2026-11-30 every parameter of these kinds has Linux low/fallback/interior/high master+preview and keyed-curve receipts against an independent model (see the harness section below); Flip with Vertical off now flips horizontally and Grain renders its displayed 0.20 default. |
-| Mapped with limits | white_balance, vignette, sepia, mono, invert, crop, size_position, chroma_key, opacity, blend, mask, speed, lut3d, text, timer, stabilize | Base and overlay opacity have preview/MP4 pixel gates. White-balance temperature and tint have preview/MP4 color gates, including gain composition with Color Grading. LUT3D accepts a `.cube` path through the filter panel, stores it in revision 2 projects, validates the grid, and has a full-strength preview/MP4 channel-swap gate, a half-mix preview gate, and keyed Amount preview endpoints. Text renders stored content with keyed Size/X/Y, and Timer renders a clip-local timecode with Size; both use TrueType faces through AIR's `std.font` with fallbacks and have generated preview/MP4 gates, including a Latin/Cyrillic/CJK title. A character no installed face covers is refused with its code point. All 12 displayed blend modes have generated formula and preview/MP4 pixel checks. Four independent Crop margins have asymmetric preview/MP4 edge gates. Upper Crop and Mask clear alpha in a per-clip pass, with lower-layer visibility and preview/MP4 gates. Invert, Sepia, and Mono Amount have half-strength preview/MP4 mix gates. Vignette Softness has hard and broad edge preview/MP4 gates. Upper rotation has lower-layer corner and upper-layer center preview/MP4 gates. The centered base mask has feather/invert preview/MP4 center and edge gates. Speed multiplies clip Rate and has a generated 24-to-30 fps, 2x picture/audio/15-frame export gate; animated speed remains unsupported. Stabilize has measured preview/MP4 jump reduction, keyed Strength endpoints, an upper-lane gate, and flat-shot identity. Analyzed Stabilize (lane F) adds Motion (Translation/Rotation/Perspective), Smoothness and Crop with a stored per-clip analysis: `tests/stabilize_media.py` measures marker jitter on generated rotating and perspective shakes (matching model passes, wrong model and Strength 0 fail), preview/export agreement, save/reopen identity and flat-clip identity; `tests/stabilize_plan.ai` pins the legacy STAB token for never-analyzed filters. Never-analyzed filters keep the R22 local translation window (up to 96 output pixels). Filter ordering and remaining parameter combinations need media gates. Existing unsupported values fail explicitly. Since 2026-11-30 the non-title parameters of these kinds (including all 12 Blend modes, Size & Position with rotation, Chroma key, Crop, Mask, LUT3D Amount, Speed Rate source frames and the never-analyzed Stabilize Strength token) have the same Linux receipts, plus 12 measured stack-order pairs. |
+| Mapped with limits | white_balance, vignette, sepia, mono, invert, crop, size_position, chroma_key, opacity, blend, mask, speed, lut3d, text, timer, stabilize | Base and overlay opacity have preview/MP4 pixel gates. White-balance temperature and tint have preview/MP4 color gates, including gain composition with Color Grading. LUT3D accepts a `.cube` path through the filter panel, stores it in revision 2 projects, validates the grid, and has a full-strength preview/MP4 channel-swap gate, a half-mix preview gate, and keyed Amount preview endpoints. Text renders stored content with keyed Size/X/Y, and Timer renders a clip-local timecode with Size (continuing across Split and head trims since 2026-12-01, `timer_split.json`); both use TrueType faces through AIR's `std.font` with fallbacks and have generated preview/MP4 gates, including a Latin/Cyrillic/CJK title. A character no installed face covers is refused with its code point. All 12 displayed blend modes have generated formula and preview/MP4 pixel checks. Four independent Crop margins have asymmetric preview/MP4 edge gates. Upper Crop and Mask clear alpha in a per-clip pass, with lower-layer visibility and preview/MP4 gates. Invert, Sepia, and Mono Amount have half-strength preview/MP4 mix gates. Vignette Softness has hard and broad edge preview/MP4 gates. Upper rotation has lower-layer corner and upper-layer center preview/MP4 gates. The centered base mask has feather/invert preview/MP4 center and edge gates. Speed multiplies clip Rate and has a generated 24-to-30 fps, 2x picture/audio/15-frame export gate; animated speed remains unsupported. Stabilize has measured preview/MP4 jump reduction, keyed Strength endpoints, an upper-lane gate, and flat-shot identity. Analyzed Stabilize (lane F) adds Motion (Translation/Rotation/Perspective), Smoothness and Crop with a stored per-clip analysis: `tests/stabilize_media.py` measures marker jitter on generated rotating and perspective shakes (matching model passes, wrong model and Strength 0 fail), preview/export agreement, save/reopen identity and flat-clip identity; `tests/stabilize_plan.ai` pins the legacy STAB token for never-analyzed filters. Analyzed Stabilize on a compound clip warps the group picture (`STABGROUP`, `compound_stabilize.py`, see [compound Stabilize](#compound-stabilize-analyzed-group-pictures-warp-with-stabgroup)). Never-analyzed filters keep the R22 local translation window (up to 96 output pixels). Filter ordering and remaining parameter combinations need media gates. Existing unsupported values fail explicitly. Since 2026-11-30 the non-title parameters of these kinds (including all 12 Blend modes, Size & Position with rotation, Chroma key, Crop, Mask, LUT3D Amount, Speed Rate source frames and the never-analyzed Stabilize Strength token) have the same Linux receipts, plus 12 measured stack-order pairs. |
 
 ## Audio filters (20)
 
@@ -1672,32 +1672,83 @@ frames) accept either whole side, as the existing spatial transition gates do.
 `main` f38dcb8 passes the same gate (`compound-transition-sides-baseline.json`):
 this corrects the stale R19 statement rather than adding a capability.
 
-### Compound Stabilize (group frame history): worker path ready, planner refusal kept
+### Compound Stabilize: analyzed group pictures warp with STABGROUP
 
-Compound-parent Stabilize still refuses with `GA_VIDEO_NESTED_HISTORY`. The
-stabilizer model moves to AIR (lane F: analysis of the rendered group frames,
-`genesis.stabilize.matrix`), and the worker only applies a planned 3x3 warp. The
-compound half of that is in place and proven at the worker: `STABGROUP
-<m00,...,m22> <current> <out>` (worker branch `work/D-worker` on lane F's WARP
-commit) warps a canvas-sized completed group picture given as an FP32 file or a GPU
-snapshot, and `picture_memory.lower` lowers it like other passes (input field 2,
-output field 3, never terminal). `tests/stabgroup_protocol.py` checks identity
-(bit-exact), translation, rotation, rotation+scale+shift and perspective in both the
-file and the lowered snapshot form against an independent numpy evaluation of the
-documented matrix convention: worst 1.3e-5 within the 4e-5 float32 coordinate bound
-(4 ulp at 128 px times a maximum neighbour step of 1.0); a 0.02 nudged matrix fails
-every case (smallest 0.47). Six malformed requests (short or non-finite matrix,
-size mismatch, missing output, extra field, flat canvas) are refused with
-`GA_VIDEO_NESTED_PROTOCOL` and the same worker recovers. The shared worker without
-STABGROUP refuses all five positive cases (control). The refusal is lifted only
-once the planner calls the analysis API and an end-to-end compound gate passes.
+An analyzed Stabilize on a compound clip now renders. Lane F's analysis
+(`genesis-air stabilize`, `genesis.stabilize.matrix`) measures the rendered group
+pictures and stores the motion with the filter; the planner asks it for the
+child-sequence frame's 3x3 warp (output -> source, normalized picture coordinates)
+and emits `STABGROUP <m00,...,m22> <group> <out>` after the child plan, so the
+parent reads the warped group picture. Strength (keyable) scales the warp; an
+identity warp (Strength 0, or a still frame) emits no pass. The worker half
+(`work/D-worker` 9fe93fc on lane F's WARP commit 58db731) only applies the
+matrix: `tests/stabgroup_protocol.py` checks identity (bit-exact), translation,
+rotation, rotation+scale+shift and perspective in the file and the lowered GPU
+snapshot form against an independent numpy evaluation of the documented
+convention, worst 1.3e-5 within the 4e-5 float32 coordinate bound; a 0.02 nudged
+matrix fails every case (smallest 0.47); six malformed requests are refused with
+`GA_VIDEO_NESTED_PROTOCOL` and the worker recovers.
+
+End to end, `tests/compound_stabilize.py` nests lane F's shaky rotating clip (four
+coloured markers, known camera motion) in a child sequence and puts Stabilize
+(Rotation, Smoothness 1 s, Crop 0.2, Strength 1) on the compound clip:
+
+| Check | Bound (fixed in advance) | Measured |
+|---|---|---|
+| Every exported frame equals an independent numpy bilinear warp of the plain compound frame by the planned matrix | 4 ulp(320) float32 coordinates x max neighbour step 1.0 + one 16-bit code = 1.37e-04 | worst 2.86e-05 over 24 warped frames; the same warp with m02 + 0.01 misses by at least 0.439 |
+| Marker jitter after vs before | <= 25% and <= 0.6 px | 0.442 px vs 13.334 px (3.3%) |
+| Compound vs the same clip stabilized directly | <= 0.5 px | 0.000 px |
+| Program preview vs export markers (frames 3, 11, 20) | <= 1.0 px | 0.454 px |
+| Strength 0 | identical to the plain compound | max difference 0 |
+| Never-analyzed compound Stabilize | refused `GA_VIDEO_NESTED_HISTORY` | refused |
+| Earlier binary (`main` f38dcb8) on the analyzed project | refused `GA_VIDEO_NESTED_HISTORY` | refused |
+
+The jitter bounds are lane F's (`tests/stabilize_media.py`), defined on Genesis'
+H.264 4:2:0 exports, so the gate measures that chain for both clips. Run 1
+measured the 16-bit masters instead and failed (0.659 px; 0.652 px versus
+direct). Measured cause: the colour-threshold marker detector reads full-chroma
+masters differently, not the warp: the compound and direct matrices are
+identical at every frame, the direct clip's own master measures the same
+0.659 px, and the compound and direct masters differ by at most one 16-bit code
+(1.53e-05). Both master numbers stay in the receipt as recorded values.
+
+Receipt: `docs/validation/effects-2026-11-30/compound-stabilize.json` (app
+`42406703…`, worker `451cde6b…`). Model tests on the same tree:
+`stabilize_plan.ai` 5 cases / 20 checks, `picture_memory.ai` 6 / 27,
+`transition_controls.ai` 12 / 248.
+
+### Timer keeps counting across Split and head edits
+
+R19 refused Split, head trims, roll, slide and range overwrite/lift survivors of a
+clip with an enabled Timer (`GA_SPLIT_CONTEXT` / `GA_TRIM_CONTEXT`), because the
+right half restarted its clip-local timecode. `std.ui.editor` (AIR branch
+`work/gen-D` 6906157cb on AIR main 709a25393) now keeps the count in the timer's
+`origin` parameter: the right half of a Split gets origin + cut offset, every head
+move adds its delta, and an origin outside exact whole frames still refuses. The
+renderer shows `timecode(local frame + origin)`.
+
+- AIR: `tests/stdlib/editor_genesis.ai` "Timer keeps counting across Split, head
+  trim, roll and lift" (34 checks with the change; AIR main's stdlib fails the
+  case: Split refused). `editor_test.py` (193 facts, native and reference),
+  `portable_editor_test.py` and `editor_curves_test.py` pass.
+- Genesis model tests: `editor_split` (through `window_cache.ai`, 14 cases /
+  2756 checks: the selected Split of a Timer clip succeeds and the right Timer's
+  origin is 4 + 37), `editor_trim.ai` (7 / 33376, new head trim/extension/tail/roll
+  case), `clip_clipboard.ai` (11 / 60: the overwrite survivor's Timer continues at
+  origin 54; a keyed fade length still refuses), `audio_tail_context.ai` (8 / 476).
+- Media: `tests/timer_split.py` exports a 24-frame Timer clip, splits it at frame 9
+  through the real Split command, saves, and exports again: 24 lossless
+  master frames identical (max difference 0); the right origin is
+  9. Control: the same split project with the origin removed (the R19
+  restart) differs on frames 9-23, all at or after the cut, and is
+  identical before it.
 
 ### Picture history refusals that remain, with reasons
 
 | Refusal | Why it stays |
 |---|---|
-| Compound-parent Stabilize, `GA_VIDEO_NESTED_HISTORY` | Needs the per-frame analysis matrix of the rendered group (lane F, `genesis.stabilize.matrix`); the worker warp and its lowering above are ready. Lifted only with an end-to-end compound gate. |
-| Split/trim with an enabled Timer, `GA_SPLIT_CONTEXT` / `GA_TRIM_CONTEXT` | The right half would restart its clip-local timecode. Continuity needs a timer origin carried by `std.editor` Split/trim (shared SDK file, changed only after the SDK lands in AIR main). |
+| Never-analyzed compound Stabilize, `GA_VIDEO_NESTED_HISTORY` | The legacy local translation window needs the group's earlier and later frames; Analyze (lane F) stores the motion and the compound then renders with STABGROUP (above). |
+| Timer origin that is not a whole frame count or leaves the exact integer range | Refused by `std.editor` Split/trim and by the renderer rather than rounded. |
 | Animated Speed (picture `GA_KEY_UNSUPPORTED`, sound `GA_AUDIO_AUTOMATION_UNSUPPORTED`) | A speed curve changes the source-time integral for pictures, sound (lane C) and clip bounds (`std.editor`) together; no partial picture-only mapping is offered. |
 | Split/trim inside keyed fade lengths, `GA_SPLIT_CONTEXT` / `GA_TRIM_CONTEXT` | Keyed fade lengths drive pictures and sound; preserving the ramp needs the shared editor model and the sound path. |
 | Levels Black at or above White | The renderer refuses the frame ("a visible clip uses an unsupported video filter"); the inspector sliders can reach it. Recorded by the harness as a documented refusal, not a passing value. |

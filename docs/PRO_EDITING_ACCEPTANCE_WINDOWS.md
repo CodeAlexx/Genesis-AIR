@@ -92,6 +92,11 @@ whole-source sustained playback or every raw presentation being unique.
   Linux receipts) bottom seams compose Blend/Size & Position (including rotation)/
   Chroma-key sides against a transparent lower picture, and direct compound sides
   have bottom and upper seam pixel gates; Windows runs are pending.
+- Since 2026-12-01 (`work/D`, Linux receipts) an analyzed Stabilize on a compound
+  clip renders (`STABGROUP` warp of the group picture, `compound_stabilize.py`), and
+  a Timer keeps counting across Split and head trims (`timer_split.py`; needs the
+  AIR `std.ui.editor` change on work/gen-D). A never-analyzed compound Stabilize
+  still refuses with `GA_VIDEO_NESTED_HISTORY`. Windows runs are pending.
 - Text lays out right-to-left rows (simplified bidi) and joins Arabic through
   presentation forms since R22; OpenType GSUB/GPOS shaping (Indic, general
   ligatures, mark positioning), explicit embeddings and richer typography remain
