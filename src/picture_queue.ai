@@ -148,13 +148,17 @@ fn target_capacity(queue:ref<Queue>,wanted:i64,last:i64,fps:f64,shown:i64,capaci
     return if queue.last_requested == wanted {option.none()}else{option.some(wanted)}
   }
   if queue.last_requested >= last {return option.none()}
-  // Keep one future decode reserved until its matching completion. Replacing
-  // on-time requests in the latest mailbox loses consecutive pictures even
-  // when the decoder and presenter each fit within one frame's budget.
-  // A decode that has fallen behind the actual heard time may be superseded.
-  // Holding past requests through two frames of lateness prevents preparation
-  // from catching up after a stall. Seeks, Stop and edits retire the reservation.
-  if queue.in_flight != 0 and queue.last_requested >= wanted {return option.none()}
+  // Keep one decode reserved until its matching completion, on time or late.
+  // Replacing on-time requests in the latest mailbox loses consecutive pictures even
+  // when the decoder and presenter each fit within one frame's budget. Replacing a late
+  // one is worse: nothing newer has completed, and retiring a picture transfer stops the
+  // worker, so the replacement pays a worker start plus a seek from the keyframe. A source
+  // slower than real time then showed nothing at all (4K software decode: one picture in
+  // ten seconds). The late picture completes and is shown; the next request targets the
+  // heard frame, so the intermediate frames are the ones dropped. Seeks, Stop and edits
+  // still retire the reservation (configure), and paused scrubbing still takes the latest
+  // position above.
+  if queue.in_flight != 0 {return option.none()}
   if queue.last_requested < 0 {
     // Play already owns its paused frame. Prepare the immediately following
     // sample rather than decoding that same frame again or skipping frame one.
