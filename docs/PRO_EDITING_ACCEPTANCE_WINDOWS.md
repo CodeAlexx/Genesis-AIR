@@ -64,7 +64,11 @@ whole-source sustained playback or every raw presentation being unique.
   desktop parity. Fullscreen 4K is explicitly deferred by the user; compound
   4K60, all footage and whole-source sustained playback remain unqualified.
 - Mappings for 31 video/20 audio filters and representative master/preview checks
-  do not establish every parameter, order, animated curve or composition.
+  do not establish every parameter, order, animated curve or composition (R19
+  scope). Since 2026-11-30 every picture parameter, 12 measured stack-order pairs
+  and all 38 key interpolation modes have Linux model/compositor receipts against
+  an independent reference ([coverage](CONTROL_COVERAGE.md#effect-parameters-stack-order-key-curves-and-seam-sides-on-2026-11-30));
+  they still need the Windows run listed there.
   Track/audio-filter automation and live scrub sound remain incomplete. Clip Pan
   curves render exactly over memoryless chains since R22
   ([R22 checkpoint](PRO_EDITING_R22_2026-10-13.md)); before stateful filters they
@@ -82,8 +86,12 @@ whole-source sustained playback or every raw presentation being unique.
   ceil-frame silence padding. The six measured native tail outputs pass in
   their declared domain; unsupported tail/history combinations remain guarded.
 - Upper transitions have maintained side-processing and lower-gap pixel gates.
-  Nonzero PiP rotation on transition sides, direct compound clips as transition
-  sides and incoming overlay-only edits on base transitions remain refused.
+  At R19, nonzero PiP rotation on transition sides, direct compound clips as
+  transition sides and incoming overlay-only edits on base transitions were
+  refused (rotated upper sides render since R25). Since 2026-11-30 (`work/D`,
+  Linux receipts) bottom seams compose Blend/Size & Position (including rotation)/
+  Chroma-key sides against a transparent lower picture, and direct compound sides
+  have bottom and upper seam pixel gates; Windows runs are pending.
 - Text lays out right-to-left rows (simplified bidi) and joins Arabic through
   presentation forms since R22; OpenType GSUB/GPOS shaping (Indic, general
   ligatures, mark positioning), explicit embeddings and richer typography remain
