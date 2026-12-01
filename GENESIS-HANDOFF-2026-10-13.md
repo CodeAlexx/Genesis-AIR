@@ -198,6 +198,48 @@ Preserved distinctions:
 
 Fullscreen 4K stays deferred until the user changes that instruction.
 
+### Finishing run 2026-12-01 (seven Linux lanes + integration)
+
+Integrated on `work/integ` (lane A + E (with D and F) + C + G + B), AIR main `fb27df3ef`, one combined
+worker patch. Measured on Linux; nothing was compiled or run on Windows.
+
+Done (Linux evidence):
+- SDK (A): Genesis builds and tests on AIR main; Linux paste, file drop, desktop file pickers,
+  packaged worker beside the binary, menu widths.
+- Item 1 (B): long-project media harness with barcode sources; 30-minute 1080p60 null-clock slot
+  (107,337 pictures, 60.00/s); worker export pipeline, timing-based (VFR) picture selection, Linux
+  Vulkan preview decode; playback keeps a late picture.
+- Item 2 (C): sound through AIR `std.media.pcm_output` (Linux and Windows code), faster cold
+  preparation, marked-range preparation, exact MP4 audio duration, effect tails up to each chain's
+  echo bound (at most 60 s instead of 5 s).
+- Item 3 (D): bottom-seam sides with Blend/PiP/rotation/Chroma key, compound transition sides,
+  an independent parameter/order/curve harness (51 kinds), Flip and Grain fixes, compound Stabilize
+  (STABGROUP), Timer across Split and head edits.
+- Item 4 (E, F): titles through AIR's OpenType shaping and bidi layout with richer typography;
+  Stabilize analysis in the background with progress and Cancel, and a plan cache.
+- Item 5 (G): linear-light compositing, PQ and HLG masters, HDR10 metadata and content light report,
+  A/V alignment tool and export test, `setup-linux.sh` and the clean-machine checklist.
+
+Remaining:
+- Integration decision (blocks merging `work/integ`): lane G's exact export decode makes four
+  preview/master gates fail (lane D base-side previews and compound Stabilize, lane F
+  `stabilize_media.py`, lane E `title_complex_scripts.py` gradient); they pass without lane G's worker
+  commits. See `docs/WINDOWS_CHECKS_2026-12-01.md`.
+- Windows: every check in `docs/WINDOWS_CHECKS_2026-12-01.md` (MSVC builds, Direct2D presenter,
+  real audio device, title fonts, interactive passes), physical A/V alignment, reference HDR monitor,
+  clean Windows machine.
+- Owner decisions: Levels with black >= white; acceptance of the Flip fix; a Timer Start control;
+  HDR preview tone curve, SDR white level, linear-light default and HDR10 metadata defaults;
+  Stabilize defaults.
+- Follow-ups recorded by the lanes: Normalize stays body-capped after a speed change; range commits
+  do not window native-EOF clips or tails reaching the range; font-file control, per-character
+  styling, Thai/Khmer/Myanmar/USE shapers, widget text through `std.font.layout`; L1-optimal camera
+  path; long inspector values clip; playback cadence with real audio on `pcm_output`; finishing
+  presets through `std.media.color`.
+- Linux harness gaps: the Program picture transport mock cases record no owned worker PIDs on Linux
+  (stage 2 assertion), `real_media.py` 2x-speed export frame count, and the window tests need
+  python-xlib.
+
 ## Resume sequence
 
 1. Wait for a user request to resume product work. Confirm desktop availability
