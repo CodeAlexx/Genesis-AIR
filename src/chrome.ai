@@ -769,12 +769,28 @@ pub fn params_for(kind: str) -> array<Spec> effects {alloc} {
     sp(out, "font", "Font", 0.0, 6.0, 1.0, 0.0)
     sp(out, "bold", "Bold", 0.0, 1.0, 1.0, 0.0)
     sp(out, "italic", "Italic", 0.0, 1.0, 1.0, 0.0)
-    sp(out, "align", "Align", 0.0, 2.0, 1.0, 0.0)
+    sp(out, "align", "Align", 0.0, 4.0, 1.0, 0.0)
+    sp(out, "direction", "Direction", 0.0, 2.0, 1.0, 0.0)
+    sp(out, "wrap", "Wrap width", 0.0, 1.0, 0.05, 0.0)
+    sp(out, "kerning", "Kerning", 0.0, 1.0, 1.0, 1.0)
+    sp(out, "ligatures", "Ligatures", 0.0, 1.0, 1.0, 1.0)
+    sp(out, "tracking", "Tracking", -20.0, 100.0, 0.5, 0.0)
+    sp(out, "leading", "Line spacing", 0.5, 3.0, 0.05, 1.0)
     sp(out, "color_r", "Red", 0.0, 1.0, 0.02, 1.0)
     sp(out, "color_g", "Green", 0.0, 1.0, 0.02, 1.0)
     sp(out, "color_b", "Blue", 0.0, 1.0, 0.02, 1.0)
+    sp(out, "gradient", "Gradient", 0.0, 1.0, 1.0, 0.0)
+    sp(out, "color2_r", "Bottom red", 0.0, 1.0, 0.02, 1.0)
+    sp(out, "color2_g", "Bottom green", 0.0, 1.0, 0.02, 1.0)
+    sp(out, "color2_b", "Bottom blue", 0.0, 1.0, 0.02, 1.0)
     sp(out, "outline", "Outline", 0.0, 12.0, 0.5, 0.0)
+    sp(out, "outline_r", "Outline red", 0.0, 1.0, 0.02, 0.0)
+    sp(out, "outline_g", "Outline green", 0.0, 1.0, 0.02, 0.0)
+    sp(out, "outline_b", "Outline blue", 0.0, 1.0, 0.02, 0.0)
     sp(out, "shadow", "Shadow", 0.0, 1.0, 1.0, 1.0)
+    sp(out, "shadow_distance", "Shadow distance", 0.0, 40.0, 0.5, 2.0)
+    sp(out, "shadow_softness", "Shadow softness", 0.0, 40.0, 0.5, 0.0)
+    sp(out, "shadow_opacity", "Shadow opacity", 0.0, 1.0, 0.05, 1.0)
     sp(out, "box", "Box opacity", 0.0, 1.0, 0.05, 0.0)
   }
   else if str.eq(kind, "timer") { sp(out, "size", "Size", 4.0, 200.0, 2.0, 36.0) }
@@ -1147,6 +1163,8 @@ fn kind_section_live(out: ref<array<Control>>, area: layout.Rect, top: f64,
       cursor = text_row(out, area, cursor, "Font name", str.view(family))
       let align: string = typeface.align_name(editor.filter_param(doc, id, "align", 0.0))
       cursor = text_row(out, area, cursor, "Alignment", str.view(align))
+      let direction: string = typeface.direction_name(editor.filter_param(doc, id, "direction", 0.0))
+      cursor = text_row(out, area, cursor, "Direction", str.view(direction))
     }
   }
   if id != 0 and str.eq(kind, "stabilize") {

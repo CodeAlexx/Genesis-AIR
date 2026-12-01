@@ -15,10 +15,10 @@ import std.text as text
 import std.system as system
 import std.timeline as timeline
 import std.font as font
+import std.font.layout as layout
 import "chrome.ai" as chrome
 import "provider.ai" as provider
 import "typeface.ai" as typeface
-import "bidi.ai" as bidi
 import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "picture_memory.ai" as picture_memory
@@ -476,7 +476,10 @@ pub fn key_supported(param: str) -> bool effects {alloc} {
   if str.eq(kind, "text") {
     return str.eq(name, "size") or str.eq(name, "x") or str.eq(name, "y") or
       str.eq(name, "color_r") or str.eq(name, "color_g") or str.eq(name, "color_b") or
-      str.eq(name, "outline") or str.eq(name, "box")
+      str.eq(name, "outline") or str.eq(name, "box") or str.eq(name, "tracking") or str.eq(name, "leading") or
+      str.eq(name, "outline_r") or str.eq(name, "outline_g") or str.eq(name, "outline_b") or
+      str.eq(name, "shadow_distance") or str.eq(name, "shadow_softness") or str.eq(name, "shadow_opacity") or
+      str.eq(name, "color2_r") or str.eq(name, "color2_g") or str.eq(name, "color2_b")
   }
   if str.eq(kind, "timer") { return str.eq(name, "size") }
   if str.eq(kind, "lut3d") {
@@ -961,30 +964,65 @@ fn raster_clip_text(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
                 some(value) => value, none => { return result.err("text bold must be 0 or 1") }, } } else { 0 }
               let italic: u64 = if is_text { match whole_param(doc, filter, "italic", 1.0) {
                 some(value) => value, none => { return result.err("text italic must be 0 or 1") }, } } else { 0 }
-              let align: u64 = if is_text { match whole_param(doc, filter, "align", 2.0) {
+              let align: u64 = if is_text { match whole_param(doc, filter, "align", 4.0) {
                 some(value) => value, none => { return result.err("text alignment is out of range") }, } } else { 0 }
-              var style: typeface.TextStyle = typeface.plain_style()
+              let scale: f64 = cast.float(cache.height) / 856.0
+              var style: typeface.TitleStyle = typeface.plain_style()
+              style.shadow_distance = 2.0 * scale
               if is_text {
                 let red: f64 = filter_value(doc, clip, filter, "text", frame, "color_r", 1.0)
                 let green: f64 = filter_value(doc, clip, filter, "text", frame, "color_g", 1.0)
                 let blue: f64 = filter_value(doc, clip, filter, "text", frame, "color_b", 1.0)
+                let red2: f64 = filter_value(doc, clip, filter, "text", frame, "color2_r", 1.0)
+                let green2: f64 = filter_value(doc, clip, filter, "text", frame, "color2_g", 1.0)
+                let blue2: f64 = filter_value(doc, clip, filter, "text", frame, "color2_b", 1.0)
+                let gradient: u64 = match whole_param(doc, filter, "gradient", 1.0) {
+                  some(value) => value, none => { return result.err("text gradient must be 0 or 1") }, }
                 let outline: f64 = filter_value(doc, clip, filter, "text", frame, "outline", 0.0)
+                let outline_red: f64 = filter_value(doc, clip, filter, "text", frame, "outline_r", 0.0)
+                let outline_green: f64 = filter_value(doc, clip, filter, "text", frame, "outline_g", 0.0)
+                let outline_blue: f64 = filter_value(doc, clip, filter, "text", frame, "outline_b", 0.0)
                 let shadow: f64 = editor.filter_param(doc, filter, "shadow", 1.0)
+                let shadow_distance: f64 = filter_value(doc, clip, filter, "text", frame, "shadow_distance", 2.0)
+                let shadow_softness: f64 = filter_value(doc, clip, filter, "text", frame, "shadow_softness", 0.0)
+                let shadow_opacity: f64 = filter_value(doc, clip, filter, "text", frame, "shadow_opacity", 1.0)
                 let box: f64 = filter_value(doc, clip, filter, "text", frame, "box", 0.0)
-                if not (red >= 0.0 and red <= 1.0 and green >= 0.0 and green <= 1.0 and blue >= 0.0 and blue <= 1.0) {
+                let kerning: u64 = match whole_param_or(doc, filter, "kerning", 1.0, 1.0) {
+                  some(value) => value, none => { return result.err("text kerning must be 0 or 1") }, }
+                let ligatures: u64 = match whole_param_or(doc, filter, "ligatures", 1.0, 1.0) {
+                  some(value) => value, none => { return result.err("text ligatures must be 0 or 1") }, }
+                let tracking: f64 = filter_value(doc, clip, filter, "text", frame, "tracking", 0.0)
+                let leading: f64 = filter_value(doc, clip, filter, "text", frame, "leading", 1.0)
+                let direction: u64 = match whole_param(doc, filter, "direction", 2.0) {
+                  some(value) => value, none => { return result.err("text direction is out of range") }, }
+                let wrap: f64 = editor.filter_param(doc, filter, "wrap", 0.0)
+                if not (in_unit(red) and in_unit(green) and in_unit(blue)) {
                   return result.err("text colour channels must be between 0 and 1")
+                }
+                if not (in_unit(red2) and in_unit(green2) and in_unit(blue2)) {
+                  return result.err("text gradient colour channels must be between 0 and 1")
+                }
+                if not (in_unit(outline_red) and in_unit(outline_green) and in_unit(outline_blue)) {
+                  return result.err("text outline colour channels must be between 0 and 1")
                 }
                 if not (outline >= 0.0 and outline <= 12.0) { return result.err("text outline is out of range") }
                 if shadow != 0.0 and shadow != 1.0 { return result.err("text shadow must be 0 or 1") }
-                if not (box >= 0.0 and box <= 1.0) { return result.err("text box opacity is out of range") }
-                let r8: u8 = cast.sat(math.round(red * 255.0))
-                let g8: u8 = cast.sat(math.round(green * 255.0))
-                let b8: u8 = cast.sat(math.round(blue * 255.0))
-                style = typeface.TextStyle {colour: draw.rgb(r8, g8, b8),
-                  outline: outline * cast.float(cache.height) / 856.0, shadow: shadow == 1.0, box: box}
+                if not (shadow_distance >= 0.0 and shadow_distance <= 40.0) { return result.err("text shadow distance is out of range") }
+                if not (shadow_softness >= 0.0 and shadow_softness <= 40.0) { return result.err("text shadow softness is out of range") }
+                if not in_unit(shadow_opacity) { return result.err("text shadow opacity is out of range") }
+                if not in_unit(box) { return result.err("text box opacity is out of range") }
+                if not (tracking >= -20.0 and tracking <= 100.0) { return result.err("text tracking is out of range") }
+                if not (leading >= 0.5 and leading <= 3.0) { return result.err("text line spacing is out of range") }
+                if not in_unit(wrap) { return result.err("text wrap width is out of range") }
+                style = typeface.TitleStyle {colour: rgb_of(red, green, blue), colour2: rgb_of(red2, green2, blue2),
+                  gradient: gradient == 1, outline: outline * scale,
+                  outline_colour: rgb_of(outline_red, outline_green, outline_blue),
+                  shadow: shadow == 1.0, shadow_distance: shadow_distance * scale, shadow_softness: shadow_softness * scale,
+                  shadow_opacity: shadow_opacity, box: box, kerning: kerning == 1, ligatures: ligatures == 1,
+                  tracking: tracking * scale, leading: leading, direction: direction, align: align,
+                  wrap: wrap * cast.float(cache.width)}
               }
               let _ = try title_font(cache, scaled_size, family * 4 + bold + italic * 2)
-              let typeface_ref: ref<font.Font> = struct.borrow(cache, field=title)
               let x_value: f64 = if str.eq(str.view(kind), "timer") { 0.0 }
                 else { filter_value(doc, clip, filter, str.view(kind), frame, "x", 0.0) }
               let y_value: f64 = if str.eq(str.view(kind), "timer") { 0.0 }
@@ -992,26 +1030,17 @@ fn raster_clip_text(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
               if x_value < -1.0 or x_value > 1.0 or y_value < -1.0 or y_value > 1.0 {
                 return result.err("text position is out of range")
               }
-              var rows: array<string> = text.split(str.view(content), "\n")
-              var row: u64 = 0
-              loop {
-                if row >= array.len(rows) { break }
-                // Rows are authored in logical order; draw their visual order.
-                let shaped: string = bidi.visual(typeface_ref, str.view(array.borrow(rows, row)))
-                let line: str = str.view(shaped)
-                let _ = try typeface.covered(typeface_ref, line)
-                // Alignment anchors the row at X: centred (default), left edge or right edge.
-                let anchor: f64 = cast.float(cache.width) * (0.5 + 0.5 * x_value)
-                let x: f64 = if str.eq(str.view(kind), "timer") { 40.0 * cast.float(cache.width) / 1280.0 }
-                  else if align == 1 { anchor }
-                  else if align == 2 { anchor - font.measure(typeface_ref, line) }
-                  else { anchor - font.measure(typeface_ref, line) * 0.5 }
-                let y: f64 = if str.eq(str.view(kind), "timer") {
-                  40.0 * cast.float(cache.height) / 856.0 + cast.float(row) * scaled_size * 1.3
-                } else { cast.float(cache.height) * (0.5 + 0.5 * y_value) + cast.float(row) * scaled_size * 1.3 }
-                typeface.draw_styled(canvas, typeface_ref, x, y, line, scaled_size, style)
-                row = row + 1
-              }
+              // The timer sits at the top left; titles anchor at X by their alignment.
+              if str.eq(str.view(kind), "timer") { style.align = 1 }
+              // Rows are authored in logical order; the layout shapes them and orders them visually.
+              var laid: layout.Layout = typeface.title_layout(struct.borrow(cache, field=title), str.view(content),
+                scaled_size, style)
+              let _ = try typeface.covered(str.view(content), laid)
+              let x: f64 = if str.eq(str.view(kind), "timer") { 40.0 * cast.float(cache.width) / 1280.0 }
+                else { cast.float(cache.width) * (0.5 + 0.5 * x_value) }
+              let y: f64 = if str.eq(str.view(kind), "timer") { 40.0 * cast.float(cache.height) / 856.0 }
+                else { cast.float(cache.height) * (0.5 + 0.5 * y_value) }
+              typeface.draw_title(canvas, struct.borrow(cache, field=title), laid, x, y, scaled_size, style)
             }
           }
         }
@@ -1694,9 +1723,9 @@ pub type RenderCache = struct {
   fonts: array<string>,
   title_px: u64,
   title_style: u64,
-  title: font.Font,
+  title: layout.Typeface,
   caption_px: u64,
-  caption: font.Font,
+  caption: layout.Typeface,
   stabilize: stabilize.PlanCache
 }
 
@@ -1709,8 +1738,8 @@ pub fn render_cache(fonts: ref<array<string>>) -> RenderCache effects {alloc} {
     i = i + 1
   }
   RenderCache {width: 1280, height: 856, subtitle: 0, validated_luts: array.new(), fonts: paths,
-    title_px: 0, title_style: 0, title: font.new(1), caption_px: 0, caption: font.new(1),
-    stabilize: stabilize.plan_cache()}
+    title_px: 0, title_style: 0, title: layout.typeface(font.new(1)), caption_px: 0,
+    caption: layout.typeface(font.new(1)), stabilize: stabilize.plan_cache()}
 }
 
 pub fn configure_preview(doc: ref<editor.Document>, cache: ref<RenderCache>)
@@ -1843,16 +1872,31 @@ fn title_font(cache: ref<RenderCache>, cap_height: f64, style: u64) -> result<un
   var paths: array<string> = typeface.styled_paths(struct.borrow(cache, field=fonts), style / 4,
     style % 2 == 1, (style / 2) % 2 == 1)
   let loaded: font.Font = try typeface.load(paths, px)
-  let _ = struct.replace(cache, loaded, field=title)
+  let _ = struct.replace(cache, layout.typeface(loaded), field=title)
   struct.set(cache, px, field=title_px)
   struct.set(cache, style, field=title_style)
   result.ok(())
 }
 
 fn whole_param(doc: ref<editor.Document>, filter: u64, name: str, top: f64) -> option<u64> effects {alloc} {
-  let value: f64 = editor.filter_param(doc, filter, name, 0.0)
+  whole_param_or(doc, filter, name, top, 0.0)
+}
+
+// A whole-number parameter with its own default for projects that predate it.
+fn whole_param_or(doc: ref<editor.Document>, filter: u64, name: str, top: f64, fallback: f64) -> option<u64>
+    effects {alloc} {
+  let value: f64 = editor.filter_param(doc, filter, name, fallback)
   if not math.is_finite(value) or value < 0.0 or value > top or value != math.floor(value) { return option.none() }
   option.some(cast.sat(value))
+}
+
+fn in_unit(value: f64) -> bool effects {} { value >= 0.0 and value <= 1.0 }
+
+fn rgb_of(red: f64, green: f64, blue: f64) -> draw.Color effects {} {
+  let r8: u8 = cast.sat(math.round(red * 255.0))
+  let g8: u8 = cast.sat(math.round(green * 255.0))
+  let b8: u8 = cast.sat(math.round(blue * 255.0))
+  draw.rgb(r8, g8, b8)
 }
 
 fn caption_font(cache: ref<RenderCache>, cap_height: f64) -> result<unit, string>
@@ -1860,7 +1904,7 @@ fn caption_font(cache: ref<RenderCache>, cap_height: f64) -> result<unit, string
   let px: u64 = typeface.px_for(cap_height)
   if cache.caption_px == px { return result.ok(()) }
   let loaded: font.Font = try typeface.load(struct.borrow(cache, field=fonts), px)
-  let _ = struct.replace(cache, loaded, field=caption)
+  let _ = struct.replace(cache, layout.typeface(loaded), field=caption)
   struct.set(cache, px, field=caption_px)
   result.ok(())
 }
@@ -2020,20 +2064,21 @@ fn raster_subtitle(doc: ref<editor.Document>, id: u64, prefix: str,
   var rows: array<string> = text.split(str.view(caption), "\n")
   let caption_scale: f64 = cast.float(cache.height) / 856.0
   let _ = try caption_font(cache, 44.0 * caption_scale)
-  let typeface_ref: ref<font.Font> = struct.borrow(cache, field=caption)
+  var caption_style: typeface.TitleStyle = typeface.plain_style()
+  caption_style.align = 3
   var at: u64 = 0
   loop {
     if at >= array.len(rows) { break }
     let logical: str = str.view(array.borrow(rows, at))
-    let shaped: string = bidi.visual(typeface_ref, logical)
-    let line: str = str.view(shaped)
-    let _ = try typeface.covered(typeface_ref, line)
+    var laid: layout.Layout = typeface.title_layout(struct.borrow(cache, field=caption), logical, 44.0 * caption_scale,
+      caption_style)
+    let _ = try typeface.covered(logical, laid)
     let y: f64 = (720.0 + cast.float(at) * 48.0) * caption_scale
-    // A right-to-left caption keeps the same margin from the right edge.
+    // A right-to-left caption keeps the same margin from the right edge (its start edge).
     let margin: f64 = 154.0 * cast.float(cache.width) / 1280.0
-    let x: f64 = if bidi.rtl_paragraph(logical) { cast.float(cache.width) - margin - font.measure(typeface_ref, line) }
-      else { margin }
-    typeface.draw_label(canvas, typeface_ref, x, y, line, 44.0 * caption_scale)
+    let rtl: bool = layout.line_count(laid) > 0 and layout.line_at(laid, 0).rtl
+    let x: f64 = if rtl { cast.float(cache.width) - margin } else { margin }
+    typeface.draw_label(canvas, struct.borrow(cache, field=caption), laid, x, y, 44.0 * caption_scale)
     at = at + 1
   }
   var finished: draw.Surface = draw.finish(canvas)

@@ -1,0 +1,212 @@
+// Titles through AIR's text stack (std.font.shape + std.font.layout + std.font.style) as
+// Genesis draws them: visual order of right-to-left and mixed rows, joining and reordering,
+// and every typography control with a control render that lacks it. Expected orders are
+// derived by hand from the Unicode Bidirectional Algorithm, not from this module.
+module genesis.tests.title_layout
+import std.draw as draw
+import std.files as files
+import std.font as font
+import std.font.layout as layout
+import std.path as path
+import std.testing as test
+import std.text as text
+import "../src/typeface.ai" as typeface
+
+fn load_face(px: u64) -> option<layout.Typeface> effects {alloc, env, fs.meta, fs.read} {
+  var paths: array<string> = typeface.search_paths()
+  match typeface.load(paths, px) { ok(value) => option.some(layout.typeface(value)), err(_) => option.none(), }
+}
+
+fn clusters(face: ref<layout.Typeface>, value: str, s: typeface.TitleStyle) -> string effects {alloc} {
+  var laid: layout.Layout = typeface.title_layout(face, value, 30.0, s)
+  var out: string = string.new()
+  var i: u64 = 0
+  loop {
+    if i >= layout.glyph_count(laid) { break }
+    let g: layout.Placed = layout.glyph_at(laid, i)
+    if i != 0 { string.append(out, " ") }
+    string.append(out, str.view(string.from_int(cast.wrap(g.cluster))))
+    i = i + 1
+  }
+  out
+}
+
+fn order(suite: ref<test.Suite>, face: ref<layout.Typeface>, name: str, value: str, expected: str)
+    -> unit effects {alloc, io.write, time} {
+  let _ = test.start(suite, name)
+  let actual: string = clusters(face, value, typeface.plain_style())
+  let _ = test.eq_str(suite, str.view(actual), expected, name)
+}
+
+type Ink = struct { count: u64, left: u64, right: u64, top: u64, bottom: u64, red: u64, partial: u64,
+  top_red: u64, top_blue: u64, bottom_red: u64, bottom_blue: u64 }
+
+// Render a title on a transparent 1280x720 canvas anchored at (x, 300) and measure its ink.
+fn render(face: ref<layout.Typeface>, value: str, s: typeface.TitleStyle, x: f64) -> Ink effects {alloc} {
+  var canvas: draw.Canvas = draw.canvas(option.unwrap(draw.surface(1280, 720)))
+  draw.clear(canvas, draw.transparent())
+  var laid: layout.Layout = typeface.title_layout(face, value, 30.0, s)
+  typeface.draw_title(canvas, face, laid, x, 300.0, 30.0, s)
+  var surface: draw.Surface = draw.finish(canvas)
+  let rgba: bytes = draw.surface_rgba(surface)
+  let px: view<byte> = bytes.view(rgba)
+  var ink: Ink = Ink {count: 0, left: 1280, right: 0, top: 720, bottom: 0, red: 0, partial: 0,
+    top_red: 0, top_blue: 0, bottom_red: 0, bottom_blue: 0}
+  var y: u64 = 0
+  loop {
+    if y >= 720 { break }
+    var x2: u64 = 0
+    loop {
+      if x2 >= 1280 { break }
+      let at: u64 = (y * 1280 + x2) * 4
+      let r: u8 = cast.bits(view.get(px, at))
+      let g: u8 = cast.bits(view.get(px, at + 1))
+      let b: u8 = cast.bits(view.get(px, at + 2))
+      let a: u8 = cast.bits(view.get(px, at + 3))
+      if a != 0 {
+        ink.count = ink.count + 1
+        if x2 < ink.left { ink.left = x2 }
+        if x2 + 1 > ink.right { ink.right = x2 + 1 }
+        if y < ink.top { ink.top = y }
+        if y + 1 > ink.bottom { ink.bottom = y + 1 }
+        if r > 150 and g < 80 and b < 80 and a > 200 { ink.red = ink.red + 1 }
+        if a < 200 and r < 40 and g < 40 and b < 40 { ink.partial = ink.partial + 1 }
+        if a == 255 and y < 296 + 9 { ink.top_red = ink.top_red + cast.wrap(r)
+          ink.top_blue = ink.top_blue + cast.wrap(b) }
+        if a == 255 and y >= 296 + 22 and y < 296 + 32 { ink.bottom_red = ink.bottom_red + cast.wrap(r)
+          ink.bottom_blue = ink.bottom_blue + cast.wrap(b) }
+      }
+      x2 = x2 + 1
+    }
+    y = y + 1
+  }
+  ink
+}
+
+fn laid_width(face: ref<layout.Typeface>, value: str, s: typeface.TitleStyle) -> f64 effects {alloc} {
+  var laid: layout.Layout = typeface.title_layout(face, value, 30.0, s)
+  if layout.line_count(laid) == 0 { return 0.0 }
+  layout.line_at(laid, 0).width
+}
+
+pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, time} {
+  if view.len(args) != 2 { return 2 }
+  let root: str = view.get(args, 1)
+  let _ = files.mkdirs(root)
+  var suite: test.Suite = test.suite("Title typography and complex scripts", false)
+  var face: layout.Typeface = match load_face(typeface.px_for(30.0)) {
+    some(value) => value, none => { io.write("no title fonts")
+      return 1 },
+  }
+  order(suite, face, "Latin stays in logical order", "Hello, world", "0 1 2 3 4 5 6 7 8 9 10 11")
+  order(suite, face, "Hebrew word reverses", "שלום", "6 4 2 0")
+  order(suite, face, "Hebrew inside a left-to-right paragraph", "abc שלום def", "0 1 2 3 10 8 6 4 12 13 14 15")
+  order(suite, face, "European number keeps its order in a right-to-left paragraph", "שלום 123", "9 10 11 8 6 4 2 0")
+  order(suite, face, "Arabic joins: lam-alef is one glyph", "سلام", "6 2 0")
+  order(suite, face, "Hebrew point stays with its base", "שָל", "4 0 0")
+  order(suite, face, "Trailing space is not drawn", "abc שלום ", "0 1 2 3 10 8 6 4")
+  // Brackets mirror: the logical ')' is drawn leftmost and uses the '(' glyph.
+  let _ = test.start(suite, "Brackets mirror in a right-to-left paragraph")
+  var brackets: layout.Layout = typeface.title_layout(face, "(שלום)", 30.0, typeface.plain_style())
+  var parens: layout.Layout = typeface.title_layout(face, "(", 30.0, typeface.plain_style())
+  let _ = test.check(suite, layout.glyph_at(brackets, 0).cluster == 9 and
+    layout.glyph_at(brackets, 0).gid == layout.glyph_at(parens, 0).gid, "logical ')' drawn as '(' at the left")
+  // Devanagari: the i-matra is reordered before its consonant and the cluster is merged.
+  let _ = test.start(suite, "Devanagari i-matra is drawn before its consonant")
+  var ki: layout.Layout = typeface.title_layout(face, "कि", 30.0, typeface.plain_style())
+  var ka: layout.Layout = typeface.title_layout(face, "क", 30.0, typeface.plain_style())
+  let _ = test.check(suite, layout.glyph_count(ki) == 2 and layout.glyph_at(ki, 1).gid == layout.glyph_at(ka, 0).gid and
+    ki.missing == 0, "matra first, consonant second, nothing missing")
+  // Kerning on (default) tightens AVATAR; off is the control.
+  let _ = test.start(suite, "Kerning")
+  var kern_off: typeface.TitleStyle = typeface.plain_style()
+  kern_off.kerning = false
+  let tight: f64 = laid_width(face, "AVATAR", typeface.plain_style())
+  let loose: f64 = laid_width(face, "AVATAR", kern_off)
+  let _ = test.check(suite, tight < loose - 1.0, "kerned AVATAR is narrower")
+  // Tracking adds its amount after every cluster.
+  let _ = test.start(suite, "Tracking")
+  var tracked: typeface.TitleStyle = typeface.plain_style()
+  tracked.tracking = 5.0
+  let base: f64 = laid_width(face, "TITLE", typeface.plain_style())
+  let spread: f64 = laid_width(face, "TITLE", tracked)
+  let _ = test.check(suite, spread - base > 24.999 and spread - base < 25.001, "five clusters, 5 px each")
+  // Line spacing doubles the row pitch.
+  let _ = test.start(suite, "Line spacing")
+  var double: typeface.TitleStyle = typeface.plain_style()
+  double.leading = 2.0
+  var one: layout.Layout = typeface.title_layout(face, "ONE\nTWO", 30.0, typeface.plain_style())
+  var two: layout.Layout = typeface.title_layout(face, "ONE\nTWO", 30.0, double)
+  let step1: f64 = layout.line_at(one, 1).baseline - layout.line_at(one, 0).baseline
+  let step2: f64 = layout.line_at(two, 1).baseline - layout.line_at(two, 0).baseline
+  let _ = test.check(suite, step1 > 38.99 and step1 < 39.01 and step2 > 77.99 and step2 < 78.01, "1.3 and 2.6 cap heights")
+  // Alignment around X = 640 (ink may extend a few pixels past the advance box).
+  let _ = test.start(suite, "Right alignment ends at X")
+  var right: typeface.TitleStyle = typeface.plain_style()
+  right.align = 2
+  right.shadow = false
+  let r_ink: Ink = render(face, "RIGHT", right, 640.0)
+  let _ = test.check(suite, r_ink.right <= 642 and r_ink.right >= 630, "right edge near 640")
+  let _ = test.start(suite, "Start alignment follows a right-to-left paragraph")
+  var start: typeface.TitleStyle = typeface.plain_style()
+  start.align = 3
+  start.shadow = false
+  let rtl_start: Ink = render(face, "שלום עולם", start, 640.0)
+  let ltr_start: Ink = render(face, "Hello", start, 640.0)
+  let _ = test.check(suite, rtl_start.right <= 642 and rtl_start.left < 600, "Hebrew ends at X")
+  let _ = test.check(suite, ltr_start.left >= 638 and ltr_start.right > 680, "Latin starts at X")
+  let _ = test.start(suite, "Direction right to left")
+  var forced: typeface.TitleStyle = typeface.plain_style()
+  forced.direction = 2
+  var forced_layout: layout.Layout = typeface.title_layout(face, "abc def", 30.0, forced)
+  var auto_layout: layout.Layout = typeface.title_layout(face, "abc def", 30.0, typeface.plain_style())
+  let _ = test.check(suite, layout.line_at(forced_layout, 0).rtl and not layout.line_at(auto_layout, 0).rtl,
+    "forced direction is right to left, auto is left to right")
+  let _ = test.start(suite, "Wrap width breaks rows at words")
+  var wrapped: typeface.TitleStyle = typeface.plain_style()
+  wrapped.wrap = 300.0
+  var rows: layout.Layout = typeface.title_layout(face, "The quick brown fox jumps over the lazy dog", 30.0, wrapped)
+  var unwrapped: layout.Layout = typeface.title_layout(face, "The quick brown fox jumps over the lazy dog", 30.0,
+    typeface.plain_style())
+  let _ = test.check(suite, layout.line_count(rows) >= 3 and layout.line_count(unwrapped) == 1, "several rows vs one")
+  let _ = test.start(suite, "Outline colour")
+  var outlined: typeface.TitleStyle = typeface.plain_style()
+  outlined.outline = 3.0
+  outlined.outline_colour = draw.rgb(220, 0, 0)
+  outlined.shadow = false
+  var unoutlined: typeface.TitleStyle = typeface.plain_style()
+  unoutlined.shadow = false
+  let red_ring: Ink = render(face, "OUTLINE", outlined, 640.0)
+  let no_ring: Ink = render(face, "OUTLINE", unoutlined, 640.0)
+  let _ = test.check(suite, red_ring.red > 500 and no_ring.red == 0, "red ring only with an outline")
+  let _ = test.start(suite, "Shadow softness")
+  var soft: typeface.TitleStyle = typeface.plain_style()
+  soft.shadow_softness = 6.0
+  soft.shadow_distance = 4.0
+  var hard: typeface.TitleStyle = typeface.plain_style()
+  hard.shadow_distance = 4.0
+  let soft_ink: Ink = render(face, "SHADOW", soft, 640.0)
+  let hard_ink: Ink = render(face, "SHADOW", hard, 640.0)
+  let _ = test.check(suite, soft_ink.partial > 3 * hard_ink.partial and soft_ink.count > hard_ink.count, "softer, wider shadow")
+  let _ = test.start(suite, "Gradient")
+  var graded: typeface.TitleStyle = typeface.plain_style()
+  graded.colour = draw.rgb(255, 0, 0)
+  graded.colour2 = draw.rgb(0, 0, 255)
+  graded.gradient = true
+  graded.shadow = false
+  let gradient_ink: Ink = render(face, "HHHH", graded, 640.0)
+  var flat: typeface.TitleStyle = graded
+  flat.gradient = false
+  let flat_ink: Ink = render(face, "HHHH", flat, 640.0)
+  let _ = test.check(suite, gradient_ink.top_red > gradient_ink.bottom_red and gradient_ink.bottom_blue > gradient_ink.top_blue,
+    "red at the top, blue at the bottom")
+  let _ = test.check(suite, flat_ink.top_blue == 0 and flat_ink.bottom_blue == 0, "flat control has no blue")
+  let _ = test.start(suite, "A character no installed face covers is refused by code point")
+  var missing: layout.Layout = typeface.title_layout(face, "A", 30.0, typeface.plain_style())
+  match typeface.covered("A", missing) {
+    ok(_) => { let _ = test.check(suite, false, "private-use character refused") },
+    err(problem) => { let _ = test.check(suite, text.contains(str.view(problem), "U+E000"), "names U+E000") },
+  }
+  let _ = test.done(suite)
+  test.conclude(suite, path.join(root, "title-layout-tests.json"), 22)
+}
