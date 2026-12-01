@@ -97,12 +97,15 @@ whole-source sustained playback or every raw presentation being unique.
   a Timer keeps counting across Split and head trims (`timer_split.py`; needs the
   AIR `std.ui.editor` change on work/gen-D). A never-analyzed compound Stabilize
   still refuses with `GA_VIDEO_NESTED_HISTORY`. Windows runs are pending.
-- Text lays out right-to-left rows (simplified bidi) and joins Arabic through
-  presentation forms since R22; OpenType GSUB/GPOS shaping (Indic, general
-  ligatures, mark positioning), explicit embeddings and richer typography remain
-  missing. Titles choose among seven font families with bold/italic, colour,
-  outline, drop shadow, translucent box and left/centre/right alignment (R23);
-  per-character styling and arbitrary installed-font selection are not offered.
+- R24 (2026-11-30, measured on Linux; Windows native proof pending): titles,
+  timer and captions are shaped by AIR's OpenType engine (kerning, ligatures,
+  Arabic joining, Indic reordering, marks) and laid out by the full Unicode
+  bidi and line-breaking algorithms. Titles add start/end alignment, direction,
+  wrap width, kerning/ligature switches, tracking, line spacing, gradient fill,
+  outline colour and shadow distance/softness/opacity on top of R23's families,
+  bold/italic, colour, outline, shadow, box and alignment
+  (docs/TITLE_TYPOGRAPHY_R24_2026-11-30.md). Per-character styling and
+  arbitrary installed-font selection are not offered.
   Unsupported glyphs are coded refusals. Analyzed Stabilize covers
   translation, rotation/zoom and perspective with camera-path smoothing and
   a crop budget (Linux-measured, lane F 2026-11-30); the Windows checks are
