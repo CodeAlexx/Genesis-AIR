@@ -40,6 +40,9 @@ shaping move glyphs, and the 2 px drop shadow now scales with the canvas like th
 | Shadow opacity | 0 .. 1 | 1 | yes |
 
 Font, Bold, Italic, Red/Green/Blue, Outline, Shadow, Box opacity, Size, X, Y are unchanged.
+On Linux the families use the metric-compatible Liberation faces for Arial and Times New Roman,
+Liberation Sans Narrow Bold for Impact and DejaVu otherwise, with Noto Sans/Serif styles after
+DejaVu so Italic works where DejaVu's oblique is not installed (Windows files are unchanged).
 Out-of-range values are refused with a message naming the control, before any output is written.
 A character no installed face covers is still refused with its code point. Default faces gain
 Nirmala UI and Segoe UI Emoji on Windows and the Noto script faces on Linux.

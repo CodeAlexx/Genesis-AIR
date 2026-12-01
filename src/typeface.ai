@@ -256,8 +256,24 @@ fn family_files(family: u64, style: u64) -> array<string> effects {alloc} {
     else { ["DejaVuSans", "DejaVuSans-Bold", "DejaVuSans-Oblique", "DejaVuSans-BoldOblique"] }
   var out: array<string> = array.new()
   array.push(out, text.concat("C:/Windows/Fonts/", str.view(text.concat(str.view(array.borrow(windows, style)), ".ttf"))))
+  // Linux: the metric-compatible Liberation faces for Arial and Times New Roman, Liberation
+  // Sans Narrow Bold for Impact; DejaVu (below) for the others and as the next fallback.
+  if family == 1 or family == 3 or family == 4 {
+    var liberation: array<string> = if family == 1 {
+        ["LiberationSans-Regular", "LiberationSans-Bold", "LiberationSans-Italic", "LiberationSans-BoldItalic"] }
+      else if family == 3 { ["LiberationSerif-Regular", "LiberationSerif-Bold", "LiberationSerif-Italic", "LiberationSerif-BoldItalic"] }
+      else { ["LiberationSansNarrow-Bold", "LiberationSansNarrow-Bold", "LiberationSansNarrow-BoldItalic", "LiberationSansNarrow-BoldItalic"] }
+    array.push(out, text.concat("/usr/share/fonts/truetype/liberation/", str.view(text.concat(str.view(array.borrow(liberation, style)),
+      ".ttf"))))
+  }
   array.push(out, text.concat("/usr/share/fonts/truetype/dejavu/", str.view(text.concat(str.view(array.borrow(linux, style)), ".ttf"))))
   array.push(out, text.concat("/usr/share/fonts/TTF/", str.view(text.concat(str.view(array.borrow(linux, style)), ".ttf"))))
+  // Noto equivalents for Linux systems without a DejaVu style (often the obliques).
+  var noto: array<string> = if family == 2 or family == 3 {
+      ["NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic"] }
+    else if family == 5 { ["NotoSansMono-Regular", "NotoSansMono-Bold", "NotoSansMono-Regular", "NotoSansMono-Bold"] }
+    else { ["NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic", "NotoSans-BoldItalic"] }
+  array.push(out, text.concat("/usr/share/fonts/truetype/noto/", str.view(text.concat(str.view(array.borrow(noto, style)), ".ttf"))))
   out
 }
 
