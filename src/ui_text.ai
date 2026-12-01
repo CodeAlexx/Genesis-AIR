@@ -9,6 +9,7 @@ import std.font as font
 import std.font.layout as layout
 import std.geometry as geometry
 import std.math as math
+import std.text as text
 import std.text.ucd as ucd
 import "typeface.ai" as typeface
 
@@ -86,8 +87,12 @@ pub fn complex(line: str) -> bool effects {} {
   false
 }
 
+// Chrome rows are single lines: a newline (a stored multi-row title shown in one inspector
+// row) is laid out as a space, which keeps every byte offset for carets.
 fn laid(face: ref<layout.Typeface>, line: str) -> layout.Layout effects {alloc} {
-  layout.layout(face, line, layout.options())
+  if not text.contains(line, "\n") and not text.contains(line, "\r") { return layout.layout(face, line, layout.options()) }
+  let one: string = text.replace(str.view(text.replace(line, "\n", " ")), "\r", " ")
+  layout.layout(face, str.view(one), layout.options())
 }
 
 pub fn width(book: ref<Typography>, line: str, size: f64) -> f64 effects {alloc} {
