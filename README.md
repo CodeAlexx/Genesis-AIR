@@ -1587,7 +1587,8 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
   stored analysis. A filter that was never analyzed keeps the earlier local translation
   correction, so older projects render as before. Trimming a clip past its analysis is refused
   with `GA_STABILIZE_ANALYSIS` until it is analyzed again. Analysis runs in the window loop and
-  blocks the editor while it measures (about 60 ms per frame; analysis frames are at most 480 pixels wide).
+  blocks the editor while it measures (about 25 ms per frame plus decoding; analysis frames are at most
+  480 pixels wide).
 - Worker exchanges have bounded deadlines and preview runs outside the window thread.
   Reload or Relink is needed after replacing source media or a LUT file in place.
 - Export cancellation takes effect between frames; a slow frame finishes first. Output

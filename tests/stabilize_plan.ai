@@ -22,13 +22,17 @@ fn fixture() -> editor.Document effects {alloc} {
 
 fn clip_id(doc: ref<editor.Document>) -> u64 effects {} { struct.get(array.borrow(struct.borrow(doc, field=clips), 0), field=id) }
 
-fn plan_text(doc: ref<editor.Document>, frame: i64, root: str) -> result<string, string> effects {alloc, fs.meta, fs.read, fs.write} {
+fn plan_kind(doc: ref<editor.Document>, frame: i64, root: str, kind: str) -> result<string, string> effects {alloc, fs.meta, fs.read, fs.write} {
   var fonts: array<string> = array.new()
   var cache: media.RenderCache = media.render_cache(fonts)
   struct.set(cache, 64, field=width)
   struct.set(cache, 36, field=height)
-  let lines: array<string> = try media.frame_plan(doc, frame, "PREVIEW", "out.rgba", path.join(root, "plan"), cache)
+  let lines: array<string> = try media.frame_plan(doc, frame, kind, "out.rgba", path.join(root, "plan"), cache)
   result.ok(text.join(lines, "\n"))
+}
+
+fn plan_text(doc: ref<editor.Document>, frame: i64, root: str) -> result<string, string> effects {alloc, fs.meta, fs.read, fs.write} {
+  plan_kind(doc, frame, root, "PREVIEW")
 }
 
 // Jitter of +-0.02 normalized units on alternate frames: frame t is offset (-1)^t * 0.02 horizontally.
@@ -100,6 +104,9 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
   let at_even: stab.Matrix = match stabilize.matrix(doc, filter, 6, 30.0, 1.0) { ok(v) => v, err(_) => stab.identity() }
   let _ = test.check(suite, at_odd.m02 < 0.0 and at_even.m02 > 0.0, "Alternating jitter gets alternating corrections")
   let _ = test.check(suite, str.view(odd_warp) != str.view(even_warp), "Each frame has its own warp")
+  let encoded: string = match plan_kind(doc, 5, root, "ENC") { ok(v) => v, err(problem) => problem }
+  let _ = test.eq_str(suite, str.view(warp_of(str.view(encoded))), str.view(odd_warp),
+    "Export (ENC) carries the same warp as preview")
 
   let _ = test.start(suite, "Strength 0 and identity motion leave the source token plain")
   let _ = editor.set_filter_param(doc, filter, "strength", 0.0)
