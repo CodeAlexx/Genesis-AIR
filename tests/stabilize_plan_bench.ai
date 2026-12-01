@@ -1,0 +1,83 @@
+// Stabilize plan cache measurement (manual, not in run_tests): an 18,000-frame analysis (ten minutes at 30 fps).
+// Reports the per-frame cost of planning without the cache (genesis.stabilize.matrix) and with it
+// (matrix_cached over every frame, one shared cache), and checks that the cached warps equal the uncached ones.
+// Usage: stabilize_plan_bench [FRAMES]
+module genesis.tests.stabilize_plan_bench
+import std.editor as editor
+import std.math as math
+import std.media.stabilize as stab
+import std.text as text
+import "../src/stabilize.ai" as stabilize
+
+fn ms(ns: u64) -> string effects {alloc} { math.format_fixed(cast.float(ns) / 1000000.0, 4) }
+
+pub fn main(args: view<str>) -> i32 effects {alloc, io.write, time} {
+  let frames: u64 = if view.len(args) > 1 { match text.parse_u64(view.get(args, 1)) { some(v) => v, none => 18000 } } else { 18000 }
+  var doc: editor.Document = editor.document(30.0, 64, 36)
+  let source: u64 = editor.add_source(doc, "long.mkv", "long", cast.wrap(frames), 30.0)
+  let track: u64 = editor.add_track(doc, doc.active, editor.track_video(), "V1")
+  let clip: u64 = option.unwrap(editor.place(doc, track, source, 0, cast.wrap(frames), 0))
+  let filter: u64 = option.unwrap(editor.add_filter(doc, clip, "stabilize"))
+  var motions: array<stab.Motion> = array.new()
+  var t: u64 = 0
+  loop {
+    if t + 1 >= frames { break }
+    let s: f64 = if t % 2 == 0 { 0.01 } else { -0.01 }
+    array.push(motions, stab.Motion { matrix: stab.similarity(0.5 * s, 0.0, s, 0.4 * s), valid: true,
+      model: stab.Mode.Perspective, tracked: 100, inliers: 100, error: 0.0 })
+    t = t + 1
+  }
+  let motions_text: string = stab.motions_text(motions)
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(stabilize.stored_text(0, 640, 360, str.view(motions_text))))
+  // Without the cache: every frame plans the whole clip.
+  let samples: u64 = 10
+  var uncached: array<string> = array.new()
+  let u0: u64 = time.monotonic_ns()
+  var k: u64 = 0
+  loop {
+    if k >= samples { break }
+    let at: i64 = cast.wrap(k * (frames / samples))
+    let m: stab.Matrix = match stabilize.matrix(doc, filter, at, 30.0, 1.0) { ok(v) => v, err(_) => { return 1 } }
+    array.push(uncached, stabilize.matrix_text(m))
+    k = k + 1
+  }
+  let u1: u64 = time.monotonic_ns()
+  // With the cache: every frame of the clip.
+  var cache: stabilize.PlanCache = stabilize.plan_cache()
+  var cached: array<string> = array.new()
+  let c0: u64 = time.monotonic_ns()
+  var first_ns: u64 = 0
+  var f: u64 = 0
+  loop {
+    if f >= frames { break }
+    let m: stab.Matrix = match stabilize.matrix_cached(doc, filter, cast.wrap(f), 30.0, 1.0, cache) { ok(v) => v, err(_) => { return 1 } }
+    if f == 0 { first_ns = time.monotonic_ns() - c0 }
+    if f % (frames / samples) == 0 and array.len(cached) < samples { array.push(cached, stabilize.matrix_text(m)) }
+    f = f + 1
+  }
+  let c1: u64 = time.monotonic_ns()
+  var same: u64 = 0
+  k = 0
+  loop {
+    if k >= samples { break }
+    if str.view(array.borrow(cached, k)) == str.view(array.borrow(uncached, k)) { same = same + 1 }
+    k = k + 1
+  }
+  var line: string = string.copy("frames=")
+  string.append(line, string.from_int(frames))
+  string.append(line, " uncached_ms_per_frame=")
+  string.append(line, ms((u1 - u0) / samples))
+  string.append(line, " cached_first_frame_ms=")
+  string.append(line, ms(first_ns))
+  string.append(line, " cached_ms_per_frame_after_first=")
+  string.append(line, ms((c1 - c0 - first_ns) / (frames - 1)))
+  string.append(line, " plans=")
+  string.append(line, string.from_int(stabilize.plan_misses(cache)))
+  string.append(line, " identical_warps=")
+  string.append(line, string.from_int(same))
+  string.append(line, "/")
+  string.append(line, string.from_int(samples))
+  string.append(line, "\n")
+  io.write(line)
+  if same == samples and stabilize.plan_misses(cache) == 1 { 0 } else { 1 }
+}

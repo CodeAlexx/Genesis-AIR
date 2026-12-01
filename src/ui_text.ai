@@ -1,13 +1,19 @@
 // Cached TrueType typography for the editor chrome. Project titles have their own faces.
+// Text that needs shaping or bidi (right-to-left letters, combining marks, Indic and other
+// syllabic scripts) is laid out with std.font.layout, so labels, the inspector and the title
+// prompt show it as it reads; plain text keeps the direct glyph path.
 module genesis.ui_text
 
 import std.draw as draw
 import std.font as font
+import std.font.layout as layout
 import std.geometry as geometry
 import std.math as math
+import std.text as text
+import std.text.ucd as ucd
 import "typeface.ai" as typeface
 
-pub type Typography = struct { faces: array<font.Font>, scale: f64 }
+pub type Typography = struct { faces: array<layout.Typeface>, scale: f64 }
 
 pub fn empty() -> Typography effects {alloc} {
   Typography {faces: array.new(), scale: 1.0}
@@ -28,7 +34,7 @@ pub fn load(paths: ref<array<string>>) -> Typography effects {alloc, fs.read, fs
     if index >= 4 { break }
     match typeface.load(paths, typeface.px_for(cap(index))) {
       err(_) => { return empty() },
-      ok(face) => array.push(struct.borrow(out, field=faces), face),
+      ok(face) => array.push(struct.borrow(out, field=faces), layout.typeface(face)),
     }
     index = index + 1
   }
@@ -46,42 +52,103 @@ pub fn set_scale(book: ref<Typography>, scale: f64) -> unit effects {alloc} {
   var index: u64 = 0
   loop {
     if index >= array.len(struct.borrow(book, field=faces)) { break }
-    font.set_pixel_size(array.borrow(struct.borrow(book, field=faces), index),
-      typeface.px_for(cap(index) * next))
+    layout.set_size(array.borrow(struct.borrow(book, field=faces), index), typeface.px_for(cap(index) * next))
     index = index + 1
   }
   ()
 }
 
+const BIDI_R: u32 = ucd.BIDI_R
+const BIDI_AL: u32 = ucd.BIDI_AL
+const BIDI_AN: u32 = ucd.BIDI_AN
+const GC_MN: u32 = ucd.GC_MN
+const GC_MC: u32 = ucd.GC_MC
+const GC_ME: u32 = ucd.GC_ME
+const INSC_OTHER: u32 = ucd.INSC_OTHER
+
+/// True when `line` needs shaping or reordering to read correctly.
+pub fn complex(line: str) -> bool effects {} {
+  var cursor: u64 = 0
+  loop {
+    if cursor >= str.len(line) { break }
+    let raw: view<byte> = str.bytes(line)
+    let lead: u8 = cast.bits(view.get(raw, cursor))
+    if lead < 128 {
+      cursor = cursor + 1
+      continue
+    }
+    let scalar: u32 = font.decode_at(line, cursor)
+    let p: ucd.Props = ucd.props(scalar)
+    let bidi: u32 = ucd.bidi_of(p)
+    let gc: u32 = ucd.gc_of(p)
+    if bidi == BIDI_R or bidi == BIDI_AL or bidi == BIDI_AN or gc == GC_MN or gc == GC_MC or gc == GC_ME or
+        ucd.syllabic_of(p) != INSC_OTHER { return true }
+  }
+  false
+}
+
+// Chrome rows are single lines: a newline (a stored multi-row title shown in one inspector
+// row) is laid out as a space, which keeps every byte offset for carets.
+fn laid(face: ref<layout.Typeface>, line: str) -> layout.Layout effects {alloc} {
+  if not text.contains(line, "\n") and not text.contains(line, "\r") { return layout.layout(face, line, layout.options()) }
+  let one: string = text.replace(str.view(text.replace(line, "\n", " ")), "\r", " ")
+  layout.layout(face, str.view(one), layout.options())
+}
+
 pub fn width(book: ref<Typography>, line: str, size: f64) -> f64 effects {alloc} {
   // Fixtures can exercise commands without reading system fonts; native paints load them first.
   if not available(book) { return cast.float(str.len(line)) * size * 0.58 }
-  font.measure(array.borrow(struct.borrow(book, field=faces), font_slot(size)), line) / book.scale
+  let face: ref<layout.Typeface> = array.borrow(struct.borrow(book, field=faces), font_slot(size))
+  if complex(line) {
+    var l: layout.Layout = laid(face, line)
+    return l.width / book.scale
+  }
+  font.measure(layout.font_of(face), line) / book.scale
 }
 
 // Prompt editing uses the same face and physical/logical scale as its paint.
 pub fn caret_x(book: ref<Typography>, line: str, size: f64, offset: u64) -> f64 effects {alloc} {
   let at:u64=font.cluster_start(line,offset)
   if not available(book) {return cast.float(at)*size*0.58}
-  font.caret_x(array.borrow(struct.borrow(book,field=faces),font_slot(size)),line,at)/book.scale
+  let face: ref<layout.Typeface> = array.borrow(struct.borrow(book,field=faces),font_slot(size))
+  if complex(line) {
+    var l: layout.Layout = laid(face, line)
+    return layout.caret_x(l, line, at)/book.scale
+  }
+  font.caret_x(layout.font_of(face),line,at)/book.scale
 }
 pub fn offset_at_x(book: ref<Typography>, line: str, size: f64, x: f64) -> u64 effects {alloc} {
-  if not math.is_finite(x) or x<=0.0 {return 0}
-  if not available(book) {return font.cluster_start(line,cast.sat(math.min(cast.float(str.len(line)),math.floor(x/(size*0.58)+0.5))))}
-  font.cluster_start(line,font.offset_at_x(array.borrow(struct.borrow(book,field=faces),font_slot(size)),line,x*book.scale))
+  if not math.is_finite(x) {return 0}
+  if not available(book) {
+    if x<=0.0 {return 0}
+    return font.cluster_start(line,cast.sat(math.min(cast.float(str.len(line)),math.floor(x/(size*0.58)+0.5))))
+  }
+  let face: ref<layout.Typeface> = array.borrow(struct.borrow(book,field=faces),font_slot(size))
+  if complex(line) {
+    var l: layout.Layout = laid(face, line)
+    return font.cluster_start(line,layout.offset_at_x(l,line,x*book.scale))
+  }
+  if x<=0.0 {return 0}
+  font.cluster_start(line,font.offset_at_x(layout.font_of(face),line,x*book.scale))
 }
 
 pub fn fit(book: ref<Typography>, line: str, size: f64, limit: f64) -> string effects {alloc} {
   if not available(book) { return string.copy(line) }
-  font.fit_text(array.borrow(struct.borrow(book, field=faces), font_slot(size)), line,
+  font.fit_text(layout.font_of(array.borrow(struct.borrow(book, field=faces), font_slot(size))), line,
     math.max(0.0, limit) * book.scale)
 }
 
 pub fn paint(book: ref<Typography>, canvas: ref<draw.Canvas>, x: f64, top: f64,
              line: str, size: f64, colour: draw.Color) -> unit effects {alloc} {
   if not available(book) { return () }
-  let face: ref<font.Font> = array.borrow(struct.borrow(book, field=faces), font_slot(size))
+  let face: ref<layout.Typeface> = array.borrow(struct.borrow(book, field=faces), font_slot(size))
   // std.font rasterizes glyphs at their physical size; only the baseline is transformed.
-  let _ = font.draw_text(canvas, face, geometry.vec2(x, top + cap(font_slot(size))), line, colour)
+  let baseline: f64 = top + cap(font_slot(size))
+  if complex(line) {
+    var l: layout.Layout = laid(face, line)
+    layout.draw(canvas, face, l, geometry.vec2(x, baseline - layout.ascent(face)), colour)
+    return ()
+  }
+  let _ = font.draw_text(canvas, layout.font_of(face), geometry.vec2(x, baseline), line, colour)
   ()
 }

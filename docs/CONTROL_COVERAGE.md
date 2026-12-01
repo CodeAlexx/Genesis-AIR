@@ -19,13 +19,13 @@ the measured workflows and separately scoped history.
 | Linked timeline editing and Snap | `linked-media-tests.json`, `editing-safety-tests.json`, `snap-controls-tests.json`, `editor-trim-tests.json`, clipboard/model/media gates; actual paired split/head trim, Undo/Redo, reopen and locked refusal | Native edited effect-tail equality is separately qualified, not inferred from geometry. |
 | A1 reference waveform and visible mixer state | `waveform-visual-tests.json`, `waveform-visual.json`, waveform view/detail, direct/nested waveform gates | Reference display neutralizes the owning track mixer only. Mute/Gain 0/Solo exclusion preserve a dimmed labelled shape; actual postmix output still follows mixer state. Cold effects/descendants need background cache work. |
 | Follow, marker/time and scopes | `timeline-track-scroll-tests.json`, picture clock/queue, inspector/live-paint and actual cadence gates | Pages from current completed Program pictures. Manual scrolling suspends Follow; Source, gestures and pending endpoint preparation cannot page Program. No physical AV/fullscreen proof. |
-| Titles and shared prompts | `inspector-tests.json`, transition controls, current native Unicode edit/Save/Open/title master | Shared caret, selection, multiline editing and visible draft refusals; right-to-left rows and Arabic joining render since R22; R23 adds font family, bold/italic, colour, outline, shadow, box and alignment with preview/master gates (`title-typography.json`), while OpenType shaping and per-character styling remain incomplete. |
-| Keyframes and effect parameters | `keyframe-controls-tests.json`, `keyframe-controls-media.json`, filter order/transactions and evaluated media gates | Previous/Next, exact-key Delete/interpolation, local-frame conversion and one Undo; unsupported audio FX automation retains refusals. Track Gain/Pan automation has real K, Prev/Next/Delete/Ease rows, a lane overlay with point add/drag/delete and a header K toggle (`track-automation-ui-tests.json`; locked refusals preserve document/history/redo bytes). Not every mapped parameter/order/curve is qualified. |
-| Transition management and compositor | `transition-controls-tests.json`, `transition-controls-media-tests.json`, `upper-transition-media.json`, `upper-transition-protocol.json`, picture-memory gates | Stable selected seam badge, 11 types, exact duration, Remove and atomic Undo/Redo. Unsupported direct compound sides, side PiP rotation and base incoming overlay-only edits are refused. No audio fades are synthesized. |
+| Titles and shared prompts | `inspector-tests.json`, transition controls, current native Unicode edit/Save/Open/title master | Shared caret, selection, multiline editing and visible draft refusals; right-to-left rows and Arabic joining render since R22; R23 adds font family, bold/italic, colour, outline, shadow, box and alignment with preview/master gates (`title-typography.json`); R24 shapes titles, timer and captions with AIR's OpenType engine and Unicode bidi/line breaking and adds start/end alignment, direction, wrap width, kerning, ligatures, tracking, line spacing, gradient, outline colour and shadow distance/softness/opacity (`title-layout-tests.json`, `title-complex-scripts.json`, Linux; Windows native proof pending). R24 is an intended rendering change accepted by the lead on 2026-12-01: default titles no longer match the R19-R23 title receipts byte for byte (kerning and shaping move glyphs; the 2 px drop shadow now scales with the canvas). Those receipts are kept unchanged with their original scope, and the R23 default-identity check (`title_typography.py --baseline`) does not apply across R23/R24. Per-character styling remains incomplete. |
+| Keyframes and effect parameters | `keyframe-controls-tests.json`, `keyframe-controls-media.json`, filter order/transactions and evaluated media gates | Previous/Next, exact-key Delete/interpolation, local-frame conversion and one Undo; unsupported audio FX automation retains refusals. Track Gain/Pan automation has real K, Prev/Next/Delete/Ease rows, a lane overlay with point add/drag/delete and a header K toggle (`track-automation-ui-tests.json`; locked refusals preserve document/history/redo bytes). R19 scope: not every mapped parameter/order/curve was qualified. Since 2026-11-30 (Linux, shared model + compositor, [harness section](#effect-parameters-stack-order-key-curves-and-seam-sides-on-2026-11-30)): all 45 picture parameters of 27 kinds, 12 noncommutative stack orders and all 38 interpolation modes match an independent numpy model on lossless masters and previews, with discrimination controls; text/title parameters keep the `title-typography.json` scope. |
+| Transition management and compositor | `transition-controls-tests.json`, `transition-controls-media-tests.json`, `upper-transition-media.json`, `upper-transition-protocol.json`, picture-memory gates | Stable selected seam badge, 11 types, exact duration, Remove and atomic Undo/Redo. R19 scope: direct compound sides, side PiP rotation and base incoming overlay-only edits were refused. Since 2026-11-30 (Linux, `base-side-transitions`, `compound-transition-sides`): bottom seams compose Blend/Size & Position (with rotation)/Chroma-key sides against a transparent lower picture, and direct compound sides render on bottom and upper seams; see the [seam sections](#bottom-seam-sides-with-overlay-only-and-rotated-edits). No audio fades are synthesized. |
 | Save/Open/recovery | Project-safety, recovery-ownership and current native paired/title Save/Open receipts | Actual recovery/failed-save/dirty-close interaction beyond the measured workflows remains separate from model checks. |
 | Program/Source transport and accepted EOF | Standalone endpoint actor/controller/media/export/preview, audio EOF query/tail phase/protocol/history and source-boundary gates | Same accepted graph/session, exact PCM count, independent Source, black after video body; restricted DSP domains and actual native tail outputs remain separately scoped. |
 | Export ownership and cancellation | Export-ownership and all-phase CLI cancellation checks; actual active native Cancel/same-target retry plus independent all-picture/PCM verifier | Owned cleanup/retry is tested, not a promise of a fixed GUI cancel latency for every frame or codec. Foreign output/partials remain protected. |
-| Video/audio filter mappings | 31 video/20 audio mapped kinds with representative current background preview/master/PCM checks | Mapping counts do not qualify every combination, animated field or authored-history transform. |
+| Video/audio filter mappings | 31 video/20 audio mapped kinds with representative current background preview/master/PCM checks; since 2026-11-30 `effect_params.py` wire/pixel/order/curve receipts for every picture parameter (Linux) | R19 scope: mapping counts did not qualify every combination, animated field or authored-history transform. Picture parameters, pairwise stack order and key curves now have Linux model/compositor receipts; sound parameters (lane C) and three-or-more-filter combinations beyond the measured pairs remain unqualified. |
 
 Normal import/Open separates linked V1 pictures and A1 sound. A1 displays processed
 clip audio with its owning track mixer made neutral for reference only; clip
@@ -229,8 +229,8 @@ pixel/frame/cursor checks, and the monitor/timeline identity checks remain green
 
 | Status | Kinds | Remaining gate or implementation |
 |---|---|---|
-| Mapped to the worker wire | brightness, contrast, saturation, gamma, hue, sharpen, blur, glow, grain, levels, lift_gamma_gain, rotate, flip, mirror, denoise | Upper-clip brightness now has two- and three-lane preview/MP4 pixel gates proving lower clips stay unchanged. Pixel change and preview/export parity for the remaining parameter values and animation are still required. |
-| Mapped with limits | white_balance, vignette, sepia, mono, invert, crop, size_position, chroma_key, opacity, blend, mask, speed, lut3d, text, timer, stabilize | Base and overlay opacity have preview/MP4 pixel gates. White-balance temperature and tint have preview/MP4 color gates, including gain composition with Color Grading. LUT3D accepts a `.cube` path through the filter panel, stores it in revision 2 projects, validates the grid, and has a full-strength preview/MP4 channel-swap gate, a half-mix preview gate, and keyed Amount preview endpoints. Text renders stored content with keyed Size/X/Y, and Timer renders a clip-local timecode with Size; both use TrueType faces through AIR's `std.font` with fallbacks and have generated preview/MP4 gates, including a Latin/Cyrillic/CJK title. A character no installed face covers is refused with its code point. All 12 displayed blend modes have generated formula and preview/MP4 pixel checks. Four independent Crop margins have asymmetric preview/MP4 edge gates. Upper Crop and Mask clear alpha in a per-clip pass, with lower-layer visibility and preview/MP4 gates. Invert, Sepia, and Mono Amount have half-strength preview/MP4 mix gates. Vignette Softness has hard and broad edge preview/MP4 gates. Upper rotation has lower-layer corner and upper-layer center preview/MP4 gates. The centered base mask has feather/invert preview/MP4 center and edge gates. Speed multiplies clip Rate and has a generated 24-to-30 fps, 2x picture/audio/15-frame export gate; animated speed remains unsupported. Stabilize has measured preview/MP4 jump reduction, keyed Strength endpoints, an upper-lane gate, and flat-shot identity. Its local translation window scales with the canvas up to 96 output pixels at 1 pixel precision (R22); rotation, perspective, and long camera-path smoothing are not implemented. Filter ordering and remaining parameter combinations need media gates. Existing unsupported values fail explicitly. |
+| Mapped to the worker wire | brightness, contrast, saturation, gamma, hue, sharpen, blur, glow, grain, levels, lift_gamma_gain, rotate, flip, mirror, denoise | Upper-clip brightness now has two- and three-lane preview/MP4 pixel gates proving lower clips stay unchanged. Pixel change and preview/export parity for the remaining parameter values and animation are still required. Since 2026-11-30 every parameter of these kinds has Linux low/fallback/interior/high master+preview and keyed-curve receipts against an independent model (see the harness section below); Flip with Vertical off now flips horizontally and Grain renders its displayed 0.20 default. |
+| Mapped with limits | white_balance, vignette, sepia, mono, invert, crop, size_position, chroma_key, opacity, blend, mask, speed, lut3d, text, timer, stabilize | Base and overlay opacity have preview/MP4 pixel gates. White-balance temperature and tint have preview/MP4 color gates, including gain composition with Color Grading. LUT3D accepts a `.cube` path through the filter panel, stores it in revision 2 projects, validates the grid, and has a full-strength preview/MP4 channel-swap gate, a half-mix preview gate, and keyed Amount preview endpoints. Text renders stored content with keyed Size/X/Y, and Timer renders a clip-local timecode with Size (continuing across Split and head trims since 2026-12-01, `timer_split.json`); both use TrueType faces through AIR's `std.font` with fallbacks and have generated preview/MP4 gates, including a Latin/Cyrillic/CJK title. A character no installed face covers is refused with its code point. All 12 displayed blend modes have generated formula and preview/MP4 pixel checks. Four independent Crop margins have asymmetric preview/MP4 edge gates. Upper Crop and Mask clear alpha in a per-clip pass, with lower-layer visibility and preview/MP4 gates. Invert, Sepia, and Mono Amount have half-strength preview/MP4 mix gates. Vignette Softness has hard and broad edge preview/MP4 gates. Upper rotation has lower-layer corner and upper-layer center preview/MP4 gates. The centered base mask has feather/invert preview/MP4 center and edge gates. Speed multiplies clip Rate and has a generated 24-to-30 fps, 2x picture/audio/15-frame export gate; animated speed remains unsupported. Stabilize has measured preview/MP4 jump reduction, keyed Strength endpoints, an upper-lane gate, and flat-shot identity. Analyzed Stabilize (lane F) adds Motion (Translation/Rotation/Perspective), Smoothness and Crop with a stored per-clip analysis: `tests/stabilize_media.py` measures marker jitter on generated rotating and perspective shakes (matching model passes, wrong model and Strength 0 fail), preview/export agreement, save/reopen identity and flat-clip identity; `tests/stabilize_plan.ai` pins the legacy STAB token for never-analyzed filters. Analyzed Stabilize on a compound clip warps the group picture (`STABGROUP`, `compound_stabilize.py`, see [compound Stabilize](#compound-stabilize-analyzed-group-pictures-warp-with-stabgroup)). Never-analyzed filters keep the R22 local translation window (up to 96 output pixels). Filter ordering and remaining parameter combinations need media gates. Existing unsupported values fail explicitly. Since 2026-11-30 the non-title parameters of these kinds (including all 12 Blend modes, Size & Position with rotation, Chroma key, Crop, Mask, LUT3D Amount, Speed Rate source frames and the never-analyzed Stabilize Strength token) have the same Linux receipts, plus 12 measured stack-order pairs. |
 
 ## Audio filters (20)
 
@@ -280,7 +280,7 @@ Preview spatial resampling differs at edges; master transforms retain the refere
 | Timeline, pool, tracks, transport, undo/redo | Command/state gate, save/reload, drag undo step; X11 import, V1 placement, ruler scrub, and save at 1× and 4K 2×; generated-media preview/export and X11 Play/Pause for representative cases; all 11 named transition kinds have spatial preview/MP4 gates on touching cuts; overlap and short-gap seams have crossfade gates; incoming/outgoing Text, opacity keys, fades and independent grades have native preview/master pixel checks | Media outcomes for every edit operation, nested sequences, non-touching seams for every kind, measured sustained interactive throughput. The historical checkpoint refused incoming Blend/PiP/Chroma key and upper transitions; later maintained upper-side support is scoped above. Incoming overlay-only base-transition edits remain refused. |
 | Project lifecycle | Save/Discard/Cancel for New/Open/Recover/Close, failed-save retry and preservation, isolated history/clipboard, independent paused autosave, separate snapshots, newest-valid and legacy recovery, Save as copy and atomic temporary collision checks; Win32 Cancel/New and Unicode Save as/Open; actual simultaneous-process lock, crash, claim-race and failed-cleanup checks on Windows/Linux | Native recovery, failed-save and dirty-close interaction under an interactive Windows session. |
 | Inspector and keyframes | Representative controls are clicked; focused drag/undo/cancel checks pass; clip-local opacity and brightness keyframes change the render wire; keyed picture fade and base opacity have preview/MP4 pixel gates; LUT3D Amount and Stabilize Strength have keyed preview endpoints; K creates a missing filter in one undo step; audio gain K/faders write local keys, show evaluated values and undo a drag together; gain curves have native PCM/AAC output gates | Full mapped video parameter coverage, remaining keyframed clip properties, unsupported video filter combinations, and track/audio-filter automation. K/faders now refuse unsupported PiP/Blend/Chroma-key layers and transition sides, unknown fields, unsupported rotation and stale filter targets with codes. Keyed video faders display/edit evaluated values; held Blend mode switches are exact. |
-| Subtitles and text | Two timed caption cues, one Latin/Cyrillic/CJK, appear in preview and MP4; Text content, Size/X/Y, and Timer timecode/Size have generated media gates | Complex-script shaping, right-to-left text, richer typography, and subtitle placement. |
+| Subtitles and text | Two timed caption cues, one Latin/Cyrillic/CJK, appear in preview and MP4; Text content, Size/X/Y, and Timer timecode/Size have generated media gates; R24 complex-script titles (Arabic, Hebrew with points, Devanagari, mixed bidi) and the R24 typography controls have Linux preview/master gates with a HarfBuzz/FriBidi width oracle | Windows native runs of the R24 gates, subtitle placement controls, per-character styling. |
 | Export and audio | Generated MP4 pixel/audio checks; WAV mix, spaced output path, X11 audio start/stop, continuous native playback decoder/filter history and bounded long reverse buffering with fractional-resample/AAC reference checks | Interactive native-display/speaker synchronization, sustained device playback of larger reversed projects, live scrub sound. A 180-second headless device/picture fixture now checks unique frame identities, 36 buffer boundaries and clock drift; 181-second fractional resample/filter/gain processing is bit-identical across 37 pulls and a resumed seek. |
 | Frame rates | AIR editor native-to-sequence bounds, pure-AIR wire sampling, a generated 24-to-30 fps preview/export/audio gate, and a 24 fps sequence preview/9-frame MP4/audio gate | More mixed fractional-rate cases and long-timeline audio sync. |
 
@@ -1579,3 +1579,224 @@ editing acceptance remains open. The
 [1,287-member immutable bundle](../archive/linked-media-windows-2026-10-10.tar.gz)
 has SHA256 `b822ed35284be3961abead18381aed7f23bb55aaafae2701d28c33d73ecd87bb`; the
 [receipt](validation/linked-media-windows-2026-10-10.json) binds its exact scope.
+
+## Effect parameters, stack order, key curves and seam sides on 2026-11-30
+
+Scope: Linux, Genesis `work/D` on the genesis-sdk toolchain (c99cdc9ab), the shared
+Linux compositor build (`gcompose` 5e26dc2 + the f38dcb8 Windows patch, SHA-256
+`6d351f64…`), private display `:94`. These are shared-model, compositor and Linux
+window receipts; they do not qualify the Windows Direct2D/native-audio build.
+
+Rebased on 2026-12-01 onto lane A's AIR-main pin (Genesis a8ab18a) and merged with
+lane F's current branch (7c08454: header v2, plan cache, background Analyze); built
+with AIR main 709a25393's stdlib + AIR `work/gen-D` 6906157cb + lane F's
+`std.media.stabilize` (`work/gen-F` 2cf238409) and the `~/AIR/build-release` compiler
+(f2c12bbbd). The rebuilt app `5b3d4057…` repeats every gate of this section with
+the same counts and bounds: harness wire 1466, pixels 210, order 48, curves 646;
+bottom seams 33 cases / 792 frames (max 3) + 27 previews; compound sides 22 / 528
+(max 2); upper transitions 408 frames (max 1) + 6 previews; PiP rotation 7; filter
+order; compound Stabilize (now through `matrix_cached`) and Timer Split with
+identical numbers; model tests transition_controls 12/248, picture_memory 6/27,
+editor_trim 7/33376, window_cache 14/2756, clip_clipboard 11/60,
+audio_tail_context 8/476, stabilize_plan 6/25; the Linux window pass below.
+Receipts: `docs/validation/effects-2026-11-30/main-a8ab18a/`.
+
+### Independent parameter harness
+
+`tests/effect_params.py` walks the filter library and every parameter exactly as
+`src/chrome.ai` builds them (`tests/effect_wire.ai schema`: 51 kinds, 31 picture /
+20 sound, 104 parameters with their keyability) and compares Genesis against
+`tests/effect_reference.py`, a numpy float64 model of each authored parameter
+written from the compositor kernel contracts (`fpx_gpu.c`, `compose_trans` order).
+Nothing in the reference calls Genesis or the compositor. Sound parameters are
+lane C scope and are not covered here.
+
+| Phase | What is compared | Result |
+|---|---|---|
+| Kernel parity | Every mapped picture kernel through the compositor's FP32 `FLOAT` output vs the numpy model, exact 16-bit lossless fixtures | Crop, Flip, Mirror and hard-edged Mask are bit-exact (0). Every other kernel is within float32 rounding: worst 5.2e-6 (Rotate, float32 trigonometry), Hue 7.8e-7, Blur 4.0e-7, the rest below 3.4e-7. |
+| Evaluated parameters (`wire`) | 27 picture kinds / 45 parameters (all keyable) at low, fallback, interior and high values plus an unset value, the evaluated frame plan against the independent mapping; keyed linear (Hold for switches/modes) ramps at all 13 frames; Speed Rate source-frame selection; Stabilize Strength source token; all 38 interpolation modes over a 4-key curve at 17 frames | 1,466 checks pass. Curve error 4.4e-16. Unset parameters render the value the inspector shows. Levels Black at or above White is an explicit refusal (recorded, see limits). |
+| Pixels (`pixels`) | One lossless 16-bit master per parameter (one single-frame clip per authored value) plus the fitted Program preview, against the model; overlay kinds on a second lane | 165 master values and 45 previews pass at 3/65535 (master) and 1.1/255 (preview). Every master case also fails the reference for the neighbouring tested value (smallest violation 0.0021 ≫ 4.6e-5), so a one-step mapping error cannot pass. |
+| Stack order (`order`) | 12 noncommutative pairs (grade/levels, blur/crop, hue/saturation, vignette/invert, rotate/crop, mirror/rotate, glow/levels, mask/brightness, …) in both orders | 48 checks pass; each order also fails the other order's reference (smallest separation 0.104). |
+| Key curves (`curves`) | Keyed Brightness in all 38 interpolation modes, 17 master frames each | 646 frames pass at 3/65535; every non-linear mode also fails the linear curve's reference (smallest 0.0022). |
+
+Tolerances: 16-bit masters are compared at 3/65535 (4.6e-5): the measured kernel
+error is at most 5.2e-6 (0.34 code) and the encoder rounds once (0.5 code). Pixels
+whose result depends on a sampling or threshold decision closer than float32
+rounding (nearest PiP texel, rotate/crop/mask edges, vignette hard edge) are given
+an explicit [low, high] range instead of a wider tolerance. 8-bit `bgr0` fixtures
+are not used: the media path decodes them about one code off with alpha
+65532/65535, which the harness measured (0.0043 error) and which would fail this
+tolerance.
+
+Defects the harness found and that are fixed on `work/D` (each failed first on
+`main` f38dcb8, receipts retained):
+
+- Flip with Vertical off rendered nothing (wire mode 0). It now flips horizontally
+  (mode 1); Vertical on still flips vertically. Pixel case `flip.vertical=0`
+  failed on `main` with error 0.996 and passes on `work/D`.
+- Grain showed Amount 0.20 in the inspector but rendered 0 when the parameter was
+  unset. The renderer now uses the same 0.20.
+
+Receipts: `wire-4.json`, `pixels-d1.json`, `order-d1c.json`, `curves-d1.json`,
+`pixels-baseline-1.json` (the `main` run with the Flip failure), and the same four
+phases rerun on the committed app (`*-final.json`, identical counts). All receipts of
+this section, the seam and compound sections, the kernel probe and the window pass
+are in [`docs/validation/effects-2026-11-30/`](validation/effects-2026-11-30/).
+
+### Bottom-seam sides with overlay-only and rotated edits
+
+Before this change a bottom (lowest visible lane) seam refused an incoming side
+with Blend, Size & Position or Chroma key (`GA_TRANSITION_INCOMING`; renderer
+"the transition's incoming clip has an unsupported edit"), and the controller
+accepted an outgoing side with those filters that the renderer then refused ("a
+visible base clip uses an unsupported video filter"). Rotated Size & Position on
+bottom-seam sides kept the R25 refusal. Such seams now use the same per-side
+composition as upper seams (`UTRANS`), with a transparent lower picture flattened
+onto black: a side with a placed, keyed or blended picture is composed exactly as
+that clip renders on its own outside the seam. The controller applies the
+upper-seam policy to both sides (`GA_TRANSITION_OUTGOING` now also guards
+unsupported outgoing animation on such bottom seams) and Blend/PiP/Chroma-key
+animation is allowed on bottom-seam sides.
+
+`tests/base_side_transitions.py` authors 33 bottom seams (all 11 kinds; per-side
+Blend + Size & Position + Chroma key + opacity keys, ordered scoped keys, and
+rotated Size & Position at -20°/+30°) and compares every frame of 24-frame
+lossless masters with the authored side geometry/colour math
+(`upper_transition_media` / `upper_transition_protocol` oracle, transparent
+lower) and an independent inverse-rotated placement: 792 frames, maximum 3 of
+255 (dissolve threshold rounding), other kinds at most 1; pixels whose nearest
+texel is within float rounding of a boundary in the rotated cases (1.5%) accept
+either neighbour. With `--previews`, 27 fitted Program previews (crossfade, zoom
+and dissolve at progress 0, 0.5 and 0.83 in every mode) equal the fitted master
+within 2 codes. The same 33 projects on `main` f38dcb8 are all refused
+(`base-side-transitions-baseline.json`, the control). `tests/transition_controls.ai`
+replaces the former incoming-composition refusal case: a rotated incoming PiP on a
+bottom seam is one Undo step, round-trips Save/Open, both sides accept overlay
+animation, unsupported outgoing animation is refused with history preserved.
+
+### Direct compound clips as transition sides
+
+The R19 row recorded direct compound sides as refused. Measured now, they are
+not: the compound planner projects every compound clip a seam uses (outgoing and
+incoming) to a completed group picture before the seam is planned, so the
+`upper_side_plan` compound guard is never reached. No renderer change was needed.
+`tests/compound_transition_sides.py` places two nested sequences as both sides of
+a bottom seam and of an upper seam over a lower lane, all 11 kinds, 24-frame
+lossless masters: 22 cases / 528 frames within 2 of 255 against the authored
+pictures and kind weights; a progress shifted by one frame fails every case
+(smallest 39). Pixels exactly on an iris/clock/barn-door threshold (338 over all
+frames) accept either whole side, as the existing spatial transition gates do.
+`main` f38dcb8 passes the same gate (`compound-transition-sides-baseline.json`):
+this corrects the stale R19 statement rather than adding a capability.
+
+### Compound Stabilize: analyzed group pictures warp with STABGROUP
+
+An analyzed Stabilize on a compound clip now renders. Lane F's analysis
+(`genesis-air stabilize`, `genesis.stabilize.matrix`) measures the rendered group
+pictures and stores the motion with the filter; the planner asks it for the
+child-sequence frame's 3x3 warp (output -> source, normalized picture coordinates)
+(`matrix_cached`, with the render cache's plan cache) and emits
+`STABGROUP <m00,...,m22> <group> <out>` after the child plan, so the
+parent reads the warped group picture. Strength (keyable) scales the warp; an
+identity warp (Strength 0, or a still frame) emits no pass. The worker half
+(`work/D-worker` 9fe93fc on lane F's WARP commit 58db731) only applies the
+matrix: `tests/stabgroup_protocol.py` checks identity (bit-exact), translation,
+rotation, rotation+scale+shift and perspective in the file and the lowered GPU
+snapshot form against an independent numpy evaluation of the documented
+convention, worst 1.3e-5 within the 4e-5 float32 coordinate bound; a 0.02 nudged
+matrix fails every case (smallest 0.47); six malformed requests are refused with
+`GA_VIDEO_NESTED_PROTOCOL` and the worker recovers.
+
+End to end, `tests/compound_stabilize.py` nests lane F's shaky rotating clip (four
+coloured markers, known camera motion) in a child sequence and puts Stabilize
+(Rotation, Smoothness 1 s, Crop 0.2, Strength 1) on the compound clip:
+
+| Check | Bound (fixed in advance) | Measured |
+|---|---|---|
+| Every exported frame equals an independent numpy bilinear warp of the plain compound frame by the planned matrix | 4 ulp(320) float32 coordinates x max neighbour step 1.0 + one 16-bit code = 1.37e-04 | worst 2.86e-05 over 24 warped frames; the same warp with m02 + 0.01 misses by at least 0.439 |
+| Marker jitter after vs before | <= 25% and <= 0.6 px | 0.442 px vs 13.334 px (3.3%) |
+| Compound vs the same clip stabilized directly | <= 0.5 px | 0.000 px |
+| Program preview vs export markers (frames 3, 11, 20) | <= 1.0 px | 0.454 px |
+| Strength 0 | identical to the plain compound | max difference 0 |
+| Never-analyzed compound Stabilize | refused `GA_VIDEO_NESTED_HISTORY` | refused |
+| Earlier binary (`main` f38dcb8) on the analyzed project | refused `GA_VIDEO_NESTED_HISTORY` | refused |
+
+The jitter bounds are lane F's (`tests/stabilize_media.py`), defined on Genesis'
+H.264 4:2:0 exports, so the gate measures that chain for both clips. Run 1
+measured the 16-bit masters instead and failed (0.659 px; 0.652 px versus
+direct). Measured cause: the colour-threshold marker detector reads full-chroma
+masters differently, not the warp: the compound and direct matrices are
+identical at every frame, the direct clip's own master measures the same
+0.659 px, and the compound and direct masters differ by at most one 16-bit code
+(1.53e-05). Both master numbers stay in the receipt as recorded values.
+
+Receipt: `docs/validation/effects-2026-11-30/compound-stabilize.json` (app
+`42406703…`, worker `451cde6b…`). Model tests on the same tree:
+`stabilize_plan.ai` 5 cases / 20 checks, `picture_memory.ai` 6 / 27,
+`transition_controls.ai` 12 / 248.
+
+### Timer keeps counting across Split and head edits
+
+R19 refused Split, head trims, roll, slide and range overwrite/lift survivors of a
+clip with an enabled Timer (`GA_SPLIT_CONTEXT` / `GA_TRIM_CONTEXT`), because the
+right half restarted its clip-local timecode. `std.ui.editor` (AIR branch
+`work/gen-D` 6906157cb on AIR main 709a25393) now keeps the count in the timer's
+`origin` parameter: the right half of a Split gets origin + cut offset, every head
+move adds its delta, and an origin outside exact whole frames still refuses. The
+renderer shows `timecode(local frame + origin)`.
+
+- AIR: `tests/stdlib/editor_genesis.ai` "Timer keeps counting across Split, head
+  trim, roll and lift" (34 checks with the change; AIR main's stdlib fails the
+  case: Split refused). `editor_test.py` (193 facts, native and reference),
+  `portable_editor_test.py` and `editor_curves_test.py` pass.
+- Genesis model tests: `editor_split` (through `window_cache.ai`, 14 cases /
+  2756 checks: the selected Split of a Timer clip succeeds and the right Timer's
+  origin is 4 + 37), `editor_trim.ai` (7 / 33376, new head trim/extension/tail/roll
+  case), `clip_clipboard.ai` (11 / 60: the overwrite survivor's Timer continues at
+  origin 54; a keyed fade length still refuses), `audio_tail_context.ai` (8 / 476).
+- Media: `tests/timer_split.py` exports a 24-frame Timer clip, splits it at frame 9
+  through the real Split command, saves, and exports again: 24 lossless
+  master frames identical (max difference 0); the right origin is
+  9. Control: the same split project with the origin removed (the R19
+  restart) differs on frames 9-23, all at or after the cut, and is
+  identical before it.
+
+### Picture history refusals that remain, with reasons
+
+| Refusal | Why it stays |
+|---|---|
+| Never-analyzed compound Stabilize, `GA_VIDEO_NESTED_HISTORY` | The legacy local translation window needs the group's earlier and later frames; Analyze (lane F) stores the motion and the compound then renders with STABGROUP (above). |
+| Timer origin that is not a whole frame count or leaves the exact integer range | Refused by `std.editor` Split/trim and by the renderer rather than rounded. |
+| Animated Speed (picture `GA_KEY_UNSUPPORTED`, sound `GA_AUDIO_AUTOMATION_UNSUPPORTED`) | A speed curve changes the source-time integral for pictures, sound (lane C) and clip bounds (`std.editor`) together; no partial picture-only mapping is offered. |
+| Split/trim inside keyed fade lengths, `GA_SPLIT_CONTEXT` / `GA_TRIM_CONTEXT` | Keyed fade lengths drive pictures and sound; preserving the ramp needs the shared editor model and the sound path. |
+| Levels Black at or above White | The renderer refuses the frame ("a visible clip uses an unsupported video filter"); the inspector sliders can reach it. Recorded by the harness as a documented refusal, not a passing value. |
+
+### Linux window pass
+
+`tests/effect_interactive.py` opens the real Genesis window (1600x980) on a private
+Xvfb display (`:94`, no desktop session bus or Wayland socket) with the shared
+worker, and drives it only through the mouse and keyboard (`xdotool`): for each of
+17 kinds it presses the Filters tab, the library button, then the parameter's
+`-`/`+` stepper the stated number of times, saves with Ctrl+S, reads the saved
+value, screenshots the Program monitor, and undoes back to the plain clip with
+Ctrl+Z. Monitor colours at fixed points are compared with the same numpy reference
+as the harness; a point is compared only where the reference varies by at most 8
+codes within +-4 source pixels (a one-pixel registration error then costs about one
+code). Each step must also change a compared point by at least 4 codes.
+
+| Kinds (control, clicks) | Result (app `42406703…`, run `interactive-f3`) |
+|---|---|
+| Brightness, Contrast, Saturation, Gamma, Hue, White balance, Levels Black, Lift/Gamma/Gain Lift, Sepia, Mono, Invert, Opacity, Crop Left, Flip Vertical, Rotate Angle, Vignette Amount, Mask Invert | Every saved value equals the stepper value; every step undoes to the plain clip; monitor worst 0.5 of 255 (bound 3) over 7-10 compared points per step; smallest change from plain 15 codes. Plain monitor 0.0. |
+| Bottom seam, crossfade frame 12, both sides rotated Size & Position (opened as a project) | 68 flat points of the fitted 64x64 canvas, worst 1 of 255 (bound 3), 54 lit. |
+
+Run f1 failed before any step: four of its eight sample points lay on quadrant
+edges of the fixture (an ambiguous sample, not a render error). Run f2 passed all
+17 steps with the points moved inside the quadrants and the flatness rule above;
+its seam measurement compared the four-channel reference against RGB and then took
+the panel colour band for the picture surface. Run f3 detects the surface by its
+black extent and passes; the rebased app `5b3d4057…` repeats it with the same
+numbers (`main-a8ab18a/interactive.json`). Mask Feather was replaced by Mask Invert in the window
+pass: every feathered point has a ramp of 32 codes per 9 pixels, so no point is
+comparable at monitor scale; Feather keeps its master/preview harness receipts.
+Screens: `interactive-f3/screens/*.png` (viewed: rotate, vignette, mask invert, crop
+and the seam). This is a Linux X11 pass; the Windows Direct2D window needs its own.

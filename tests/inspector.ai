@@ -3,6 +3,7 @@ import std.draw as draw
 import std.editor as editor
 import std.editor_io as editor_io
 import std.font as font
+import std.font.layout as text_layout
 import std.geometry as geometry
 import std.math as math
 import std.files as files
@@ -81,18 +82,21 @@ fn title_bitmap(doc:ref<editor.Document>,prefix:str,fonts:ref<array<string>>) ->
   let file:string=text.concat(prefix,".title0.rgba")
   match files.read_bytes(str.view(file)) {err(_)=>bytes.copy(b""),ok(value)=>value,}
 }
-// Independent placement oracle: draw each authored row at its explicit pixel
-// baseline. Avoid a normalized y roundtrip that changes antialiasing fractions.
+// Placement oracle: lay out and draw each authored row on its own at its explicit pixel
+// baseline (1.3 cap heights apart, centred on X), then compare with the multi-row title.
 fn title_line_bitmap(fonts:ref<array<string>>,line:str,row:u64) -> bytes effects {alloc,fs.meta,fs.read} {
   let cap:f64=36.0*270.0/856.0
-  var face:font.Font=match typeface.load(fonts,typeface.px_for(cap)) {
+  var loaded:font.Font=match typeface.load(fonts,typeface.px_for(cap)) {
     err(_)=>{return bytes.copy(b"")},ok(value)=>value,
   }
+  var face:text_layout.Typeface=text_layout.typeface(loaded)
   var canvas:draw.Canvas=draw.canvas(option.unwrap(draw.surface(480,270)))
   draw.clear(canvas,draw.transparent())
-  let x:f64=240.0-font.measure(face,line)*0.5
+  var style:typeface.TitleStyle=typeface.plain_style()
+  style.shadow_distance=2.0*270.0/856.0
+  var laid:text_layout.Layout=typeface.title_layout(face,line,cap,style)
   let y:f64=135.0+cast.float(row)*cap*1.3
-  typeface.draw_label(canvas,face,x,y,line,cap)
+  typeface.draw_title(canvas,face,laid,240.0,y,cap,style)
   var surface:draw.Surface=draw.finish(canvas)
   draw.surface_rgba(surface)
 }
@@ -1071,12 +1075,12 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
   let wide: f64 = ui_text.width(book, "WWW", 12.0)
   let narrow: f64 = ui_text.width(book, "iii", 12.0)
   let _ = test.check(suite, wide > narrow * 2.0, "Proportional Segoe UI metrics replace the stroke font")
-  let cached: u64 = font.cached_glyphs(array.borrow(struct.borrow(book, field=faces), 2))
+  let cached: u64 = font.cached_glyphs(text_layout.font_of(array.borrow(struct.borrow(book, field=faces), 2)))
   let repeated: f64 = ui_text.width(book, "WWWiii", 12.0)
-  let _ = test.eq_u64(suite, font.cached_glyphs(array.borrow(struct.borrow(book, field=faces), 2)), cached, "Repeated chrome labels reuse glyphs")
+  let _ = test.eq_u64(suite, font.cached_glyphs(text_layout.font_of(array.borrow(struct.borrow(book, field=faces), 2))), cached, "Repeated chrome labels reuse glyphs")
   ui_text.set_scale(book, 2.0)
   let _ = test.near_f64(suite, ui_text.width(book, "WWW", 12.0), wide, 2.0, "Logical widths remain stable at 2x scale")
-  let _ = test.check(suite, font.pixel_size(array.borrow(struct.borrow(book, field=faces), 2)) >= 32, "2x text rasterizes at physical resolution")
+  let _ = test.check(suite, font.pixel_size(text_layout.font_of(array.borrow(struct.borrow(book, field=faces), 2))) >= 32, "2x text rasterizes at physical resolution")
   let _ = test.done(suite)
   test.conclude(suite, path.join(scratch, "inspector-tests.json"), 33)
 }

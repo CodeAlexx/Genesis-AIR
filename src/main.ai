@@ -545,6 +545,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
   var source_image: draw.Surface = draw.empty_surface()
   var program_image: draw.Surface = draw.empty_surface()
   var export_jobs: array<task<result<timeline_media.ExportPublication, string>>> = array.new()
+  var stabilize_jobs: array<task<result<commands.StabilizeDone, string>>> = array.new()
   var export_target: string = string.new()
   var export_percent: u64 = 0
   let export_cancel: string = provider.export_cancel_path(struct.borrow(state, field=provider))
@@ -1157,6 +1158,69 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
       timing_flush_pending=false
       dirty=true
     }
+    // Stabilize analysis runs as a background task with its own worker; the editor stays live. Progress shows in
+    // the status line and the inspector; Esc or the Cancel button stops it between frames.
+    if state.stabilize_requested != 0 {
+      let stabilize_target: u64 = state.stabilize_requested
+      struct.set(state, 0, field=stabilize_requested)
+      if array.len(stabilize_jobs) > 0 {
+        app.set_status(state, "a stabilize analysis is already running; press Esc to cancel it")
+      } else {
+        match commands.stabilize_job(state, stabilize_target) {
+          err(problem) => { app.set_status(state, str.view(problem)) },
+          ok(job) => {
+            struct.set(state, stabilize_target, field=stabilize_running)
+            struct.set(state, 0, field=stabilize_percent)
+            app.set_status(state, "analyzing stabilization 0% (Esc cancels)")
+            array.push(stabilize_jobs, task.spawn(job, fn=commands.run_stabilize))
+          },
+        }
+      }
+      repaint_all = true
+      dirty = true
+    }
+    if array.len(stabilize_jobs) > 0 {
+      match tasks.join_next<result<commands.StabilizeDone, string>>(stabilize_jobs, tasks.now()) {
+        some(outcome) => {
+          match outcome {
+            ok(finished) => {
+              var applied: commands.Result = commands.apply_stabilize(state, finished)
+              app.set_status(state, str.view(commands.message(applied)))
+            },
+            err(problem) => {
+              if text.contains(str.view(problem), "GA_STABILIZE_CANCELLED") { app.set_status(state, "analysis cancelled") }
+              else { app.set_status(state, str.view(problem)) }
+            },
+          }
+          struct.set(state, 0, field=stabilize_running)
+          struct.set(state, 0, field=stabilize_percent)
+          let finished_cancel: string = commands.stabilize_cancel_path(state)
+          let finished_progress: string = commands.stabilize_progress_path(state)
+          timeline_media.clear_export_signals(str.view(finished_cancel), str.view(finished_progress))
+          repaint_all = true
+          dirty = true
+        },
+        none => {
+          let running_cancel: string = commands.stabilize_cancel_path(state)
+          let running_progress: string = commands.stabilize_progress_path(state)
+          match timeline_media.export_progress(str.view(running_progress)) {
+            none => {},
+            some(percent) => {
+              if percent != state.stabilize_percent and not tasks.requested_at(str.view(running_cancel)) {
+                struct.set(state, percent, field=stabilize_percent)
+                var said: string = string.copy("analyzing stabilization ")
+                let shown: i64 = cast.wrap(percent)
+                string.append(said, str.view(string.from_int(shown)))
+                string.append(said, "% (Esc cancels)")
+                app.set_status(state, str.view(said))
+                repaint_all = true
+                dirty = true
+              }
+            },
+          }
+        },
+      }
+    }
     if timing_flush_pending and timing_publish_ready {
       timing_flush_pending=false
       if window_measure.enabled {
@@ -1681,6 +1745,11 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
                   not app.prompt_active(state) and not session.pending(state) {
                 timeline_media.request_export_cancel(str.view(export_cancel))
                 app.set_status(state, "cancelling export")
+              } else if press.code == widgets.key_escape() and array.len(stabilize_jobs) > 0 and
+                  not app.prompt_active(state) and not session.pending(state) {
+                let stop_analysis: string = commands.stabilize_cancel_path(state)
+                timeline_media.request_export_cancel(str.view(stop_analysis))
+                app.set_status(state, "cancelling analysis")
               } else {
                 var note: string = input.key(state, press.code, press.control, press.shift)
                 if str.len(str.view(note)) != 0 { app.set_status(state, str.view(note)) }
@@ -1867,6 +1936,13 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
     let scratch:string=string.copy(str.view(struct.borrow(struct.borrow(state,field=provider),field=scratch)))
     diagnostics.record(str.view(scratch),"GA_WINDOW_PROFILE_WRITE",str.view(problem),"window-close")
     say(str.view(problem))},}
+  if array.len(stabilize_jobs) > 0 {
+    let closing_cancel: string = commands.stabilize_cancel_path(state)
+    timeline_media.request_export_cancel(str.view(closing_cancel))
+    let _ = tasks.join_next<result<commands.StabilizeDone, string>>(stabilize_jobs, 30000)
+    let closing_progress: string = commands.stabilize_progress_path(state)
+    timeline_media.clear_export_signals(str.view(closing_cancel), str.view(closing_progress))
+  }
   preview.stop(str.view(preview_root))
   preview.stop(str.view(strip_root))
   let _ = preview_link.wake(strip_transport,true)
@@ -2058,6 +2134,39 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, ffi, fs.meta, fs.read, 
       err(problem) => { say(str.view(problem))
         return 1 },
     }
+  }
+
+  // Analyze every enabled stabilize filter of a project (the Analyze button for each) and save the
+  // result as OUT.air; the source project is left unchanged.
+  if str.eq(verb, "stabilize") {
+    if view.len(args) < 4 { say("stabilize needs an output project and a project")
+      return 2 }
+    var opened: commands.Result = commands.open_project(state, view.get(args, 3))
+    if not opened.ok { say(str.view(commands.message(opened)))
+      return 1 }
+    var targets: array<u64> = array.new()
+    var walk: u64 = 0
+    loop {
+      if walk >= array.len(struct.borrow(struct.borrow(state, field=document), field=filters)) { break }
+      let entry: ref<editor.Filter> = array.borrow(struct.borrow(struct.borrow(state, field=document), field=filters), walk)
+      if str.eq(str.view(struct.borrow(entry, field=kind)), "stabilize") and entry.enabled { array.push(targets, entry.id) }
+      walk = walk + 1
+    }
+    if array.len(targets) == 0 { say("the project has no stabilize filter")
+      return 1 }
+    walk = 0
+    loop {
+      if walk >= array.len(targets) { break }
+      var analyzed: commands.Result = commands.analyze_stabilize(state, array.get(targets, walk))
+      say(str.view(commands.message(analyzed)))
+      if not analyzed.ok { return 1 }
+      walk = walk + 1
+    }
+    var saved: commands.Result = commands.save_project(state, view.get(args, 2))
+    if not saved.ok { say(str.view(commands.message(saved)))
+      return 1 }
+    say("project saved")
+    return 0
   }
 
   if str.eq(verb, "preview") {

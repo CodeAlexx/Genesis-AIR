@@ -85,8 +85,8 @@ try {
   Copy-Item -LiteralPath (Join-Path $work 'linked-media/linked-media-tests.json') -Destination (Join-Path $reports 'linked-media-tests.json') -Force
   Write-Host (Invoke-Native 'genesis-snap-controls.exe' @((Join-Path $work 'snap-controls'))).TrimEnd()
   Copy-Item -LiteralPath (Join-Path $work 'snap-controls/snap-controls-tests.json') -Destination (Join-Path $reports 'snap-controls-tests.json') -Force
-  Write-Host (Invoke-Native 'genesis-bidi-layout.exe' @((Join-Path $work 'bidi-layout'))).TrimEnd()
-  Copy-Item -LiteralPath (Join-Path $work 'bidi-layout/bidi-layout-tests.json') -Destination (Join-Path $reports 'bidi-layout-tests.json') -Force
+  Write-Host (Invoke-Native 'genesis-title-layout.exe' @((Join-Path $work 'title-layout'))).TrimEnd()
+  Copy-Item -LiteralPath (Join-Path $work 'title-layout/title-layout-tests.json') -Destination (Join-Path $reports 'title-layout-tests.json') -Force
   Write-Host (Invoke-Native 'genesis-long-project-cycles.exe' @('-', (Join-Path $work 'long-project-cycles'), '1000')).TrimEnd()
   Copy-Item -LiteralPath (Join-Path $work 'long-project-cycles/long-project-cycles-tests.json') -Destination (Join-Path $reports 'long-project-cycles-tests.json') -Force
   Write-Host (Invoke-Native 'genesis-transition-controls.exe' @((Join-Path $work 'transition-controls'))).TrimEnd()
@@ -283,9 +283,36 @@ try {
     & python (Join-Path $PSScriptRoot 'title_typography.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
       --report (Join-Path $reports 'title-typography.json')
     if ($LASTEXITCODE -ne 0) { throw 'Title font, style, colour, outline, box and alignment acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'title_complex_scripts.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --report (Join-Path $reports 'title-complex-scripts.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Complex-script title and R24 typography acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'pip_rotation.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
       --report (Join-Path $reports 'pip-rotation.json')
     if ($LASTEXITCODE -ne 0) { throw 'Rotated picture-in-picture and transition-side acceptance failed.' }
+    $effectWork = Join-Path $reports 'effect-params-work'
+    foreach ($phase in @('prepare', 'wire', 'pixels', 'order', 'curves')) {
+      & python (Join-Path $PSScriptRoot 'effect_params.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+        --client (Join-Path $Bin 'genesis-effect-wire.exe') --work $effectWork --phase $phase `
+        --report (Join-Path $reports "effect-params-$phase.json")
+      if ($LASTEXITCODE -ne 0) { throw "Picture parameter/order/curve acceptance failed ($phase)." }
+    }
+    & python (Join-Path $PSScriptRoot 'base_side_transitions.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --previews --report (Join-Path $reports 'base-side-transitions.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Bottom-seam composed side acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'compound_transition_sides.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --report (Join-Path $reports 'compound-transition-sides.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Compound transition side acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'stabgroup_protocol.py') --worker $worker `
+      --report (Join-Path $reports 'stabgroup-protocol.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Compound Stabilize warp protocol acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'compound_stabilize.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --client (Join-Path $Bin 'genesis-effect-wire.exe') --work (Join-Path $reports 'compound-stabilize-work') `
+      --report (Join-Path $reports 'compound-stabilize.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Compound Stabilize acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'timer_split.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --client (Join-Path $Bin 'genesis-timer-split.exe') --work (Join-Path $reports 'timer-split-work') `
+      --report (Join-Path $reports 'timer-split.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Timer Split continuity acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'transition_clips.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Per-clip transition preview/master acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'audio_export_length.py') --worker $worker

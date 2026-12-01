@@ -11,6 +11,7 @@ module genesis.commands
 
 import std.editor as editor
 import std.editor_io as editor_io
+import std.draw as draw
 import std.curve as curve
 import std.math as math
 import std.files as files
@@ -24,6 +25,7 @@ import "timeline_media.ai" as timeline_media
 import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "linked_media.ai" as linked_media
+import "stabilize.ai" as stabilize
 
 pub type Result = struct { ok: bool, message: string, value: u64 }
 
@@ -949,12 +951,15 @@ pub fn transition_problem(doc:ref<editor.Document>,track:u64,center:i64,duration
       return string.copy("[GA_TRANSITION_OVERLAP] Transition windows may not overlap on one track")
     }
   }
-  if not (if upper_composition {timeline_media.transition_upper_edits_supported(doc,b)}
+  // A bottom seam whose side places, keys or blends its picture is rendered by
+  // per-side composition against a transparent lower picture, like an upper seam.
+  let composed:bool=upper_composition or timeline_media.transition_sides_composed(doc,a,b)
+  if not (if composed {timeline_media.transition_upper_edits_supported(doc,b)}
       else {timeline_media.transition_incoming_edits_supported(doc,b)}) {
     return string.copy("[GA_TRANSITION_INCOMING] The incoming clip uses an unsupported transition edit")
   }
-  if upper_composition and not timeline_media.transition_upper_edits_supported(doc,a) {
-    return string.copy("[GA_TRANSITION_OUTGOING] The outgoing upper clip uses an unsupported composition edit")
+  if composed and not timeline_media.transition_upper_edits_supported(doc,a) {
+    return string.copy("[GA_TRANSITION_OUTGOING] The outgoing clip uses an unsupported composition edit")
   }
   string.new()
 }
@@ -1136,6 +1141,216 @@ pub fn set_filter_text_param(state: ref<app.App>, filter: u64, name: str, value:
   if not editor.set_filter_text_param(candidate, filter, name, value) or not commit_filter_candidate(state,candidate) {
     return refused("[GA_AUDIO_CONTEXT] Text parameter is incompatible with retained audio processing history")}
   done("text parameter set", filter)
+}
+
+// What a stabilize filter measures: the frames its clip shows (source frames, or child-sequence frames of a
+// compound clip) and, for a media clip, the source picture.
+type StabilizeTarget = struct { nested: u64, first: i64, last: i64, source: string, width: u32, height: u32 }
+
+fn stabilize_target(doc: ref<editor.Document>, filter: u64) -> result<StabilizeTarget, string> effects {alloc} {
+  let slot: u64 = match editor.filter_slot(doc, filter) { none => { return result.err("no such filter") }, some(v) => v }
+  let kind: string = editor.filter_kind(doc, filter)
+  if not str.eq(str.view(kind), "stabilize") { return result.err("[GA_STABILIZE_TARGET] Not a stabilize filter") }
+  let clip_id: u64 = struct.get(array.borrow(struct.borrow(doc, field=filters), slot), field=clip)
+  let clip: editor.Clip = match editor.clip(doc, clip_id) { none => { return result.err("no such clip") }, some(v) => v }
+  if clip.length < 2 { return result.err("[GA_STABILIZE_RANGE] The clip needs at least two frames") }
+  var first: i64 = 0
+  var last: i64 = 0
+  var at: i64 = clip.start
+  loop {
+    if at >= clip.start + clip.length { break }
+    let frame: i64 = if clip.nested != 0 { try timeline_media.nested_picture_frame(doc, clip, at) }
+      else { timeline_media.source_frame(doc, clip, at) }
+    if at == clip.start or frame < first { first = frame }
+    if at == clip.start or frame > last { last = frame }
+    at = at + 1
+  }
+  if last <= first { return result.err("[GA_STABILIZE_RANGE] The clip needs at least two different frames") }
+  if last - first > 1000000 { return result.err("[GA_STABILIZE_RANGE] The clip is too long to analyze") }
+  if clip.nested != 0 {
+    return result.ok(StabilizeTarget { nested: clip.nested, first: first, last: last, source: string.new(), width: 0, height: 0 })
+  }
+  let source_slot: u64 = match editor.source_slot(doc, clip.source) {
+    none => { return result.err("[GA_STABILIZE_SOURCE] The clip has no source") }, some(v) => v,
+  }
+  let source: ref<editor.Source> = array.borrow(struct.borrow(doc, field=sources), source_slot)
+  if not source.online or not source.has_video {
+    return result.err("[GA_STABILIZE_SOURCE] The clip's video source is offline")
+  }
+  result.ok(StabilizeTarget { nested: 0, first: first, last: last,
+    source: string.copy(str.view(struct.borrow(source, field=path))), width: source.width, height: source.height })
+}
+
+// Measure every frame of a target through `engine` (reduced source frames of a media clip, reduced completed group
+// pictures of a compound clip). Progress (whole percent) goes to `progress` when set; the presence of `cancel`
+// stops the measurement between frames.
+fn analyze_frames(engine: ref<provider.Provider>, doc: ref<editor.Document>, target: ref<StabilizeTarget>,
+    fonts: ref<array<string>>, scratch: str, progress: str, cancel: str) -> result<string, string>
+    effects {alloc, fs.meta, fs.read, fs.write, net, process, time} {
+  let total: i64 = target.last - target.first + 1
+  var reported: i64 = -1
+  if target.nested != 0 {
+    var cache: timeline_media.RenderCache = timeline_media.render_cache(fonts)
+    timeline_media.configure_preview(doc, cache)
+    let size: stabilize.Header = match stabilize.analysis_size(cache.width, cache.height) {
+      some(v) => v, none => { return result.err("[GA_STABILIZE_SOURCE] The sequence picture size is too small") },
+    }
+    var analyzer: stabilize.Analyzer = stabilize.analyzer(size.width, size.height)
+    var frame: i64 = target.first
+    loop {
+      if frame > target.last { break }
+      try stabilize_step(progress, cancel, frame - target.first, total, reported)
+      reported = (frame - target.first) * 100 / total
+      var lines: array<string> = try timeline_media.group_picture_plan(doc, target.nested, frame, "PREVIEW", scratch,
+        scratch, cache)
+      var picture: provider.Frame = provider.program_plan(engine, lines, size.width, size.height, cache.width,
+        cache.height)
+      timeline_media.cleanup_plan(scratch)
+      if not provider.frame_ok(picture) { return result.err(provider.frame_detail(picture)) }
+      var pixels: draw.Surface = provider.take_pixels(picture)
+      if pixels.width != size.width or pixels.height != size.height {
+        return result.err("[GA_STABILIZE_DECODE] A compound picture has the wrong analysis size")
+      }
+      let rgba: bytes = draw.surface_rgba(pixels)
+      try stabilize.push(analyzer, bytes.view(rgba))
+      frame = frame + 1
+    }
+    return stabilize.finish(analyzer, target.first)
+  }
+  let size: stabilize.Header = match stabilize.analysis_size(target.width, target.height) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_SOURCE] The source picture size is unknown or too small") },
+  }
+  var analyzer: stabilize.Analyzer = stabilize.analyzer(size.width, size.height)
+  var frame: i64 = target.first
+  loop {
+    if frame > target.last { break }
+    try stabilize_step(progress, cancel, frame - target.first, total, reported)
+    reported = (frame - target.first) * 100 / total
+    var shot: provider.Frame = provider.source_frame(engine, str.view(struct.borrow(target, field=source)), frame,
+      size.width, size.height)
+    if not shot.ok or shot.width != size.width or shot.height != size.height {
+      return result.err("[GA_STABILIZE_DECODE] A source frame could not be decoded for analysis")
+    }
+    var pixels: draw.Surface = provider.take_pixels(shot)
+    let rgba: bytes = draw.surface_rgba(pixels)
+    try stabilize.push(analyzer, bytes.view(rgba))
+    frame = frame + 1
+  }
+  stabilize.finish(analyzer, target.first)
+}
+
+fn stabilize_step(progress: str, cancel: str, done: i64, total: i64, reported: i64) -> result<unit, string>
+    effects {alloc, fs.meta, fs.write} {
+  if str.len(cancel) != 0 {
+    match files.exists(cancel) {
+      ok(found) => { if found { return result.err("[GA_STABILIZE_CANCELLED] Analysis cancelled") } },
+      err(_) => { return result.err("[GA_STABILIZE_CONTROL] Cannot check cancellation") },
+    }
+  }
+  let percent: i64 = done * 100 / total
+  if str.len(progress) != 0 and percent != reported {
+    let _ = files.write_text(progress, str.view(string.from_int(percent)))
+  }
+  result.ok(())
+}
+
+// Measure the camera motion of a stabilized clip and store it in the filter (undoable), in the calling thread (the
+// `genesis-air stabilize` verb). The window uses stabilize_job / run_stabilize instead, so the editor stays live.
+pub fn analyze_stabilize(state: ref<app.App>, filter: u64) -> Result
+    effects {alloc, fs.meta, fs.read, fs.write, net, process, time} {
+  var target: StabilizeTarget = match stabilize_target(struct.borrow(state, field=document), filter) {
+    ok(v) => v, err(problem) => { return refused(str.view(problem)) },
+  }
+  if not provider.available(struct.borrow(state, field=provider)) or
+     provider.kind_fake() == struct.get(struct.borrow(state, field=provider), field=kind) {
+    return refused("[GA_STABILIZE_WORKER] Analysis needs the media worker")
+  }
+  // A private scratch name: the preview task owns preview_path.
+  let scratch: string = path.join(str.view(provider.media_root(struct.borrow(state, field=provider))),
+    "stabilize-analysis")
+  var doc: editor.Document = editor.copy_document(struct.borrow(state, field=document))
+  var fonts: array<string> = copy_fonts(struct.borrow(state, field=fonts))
+  let stored: string = match analyze_frames(struct.borrow(state, field=provider), doc, target, fonts, str.view(scratch),
+      "", "") {
+    ok(v) => v, err(problem) => { return refused(str.view(problem)) },
+  }
+  var landed: Result = set_filter_text_param(state, filter, "motion", str.view(stored))
+  if not landed.ok { return landed }
+  done(str.view(analyzed_message(target.last - target.first + 1)), filter)
+}
+
+fn analyzed_message(frames: i64) -> string effects {alloc} {
+  var line: string = string.copy("Stabilize: ")
+  string.append(line, string.from_int(frames))
+  string.append(line, " frames analyzed")
+  line
+}
+
+fn copy_fonts(fonts: ref<array<string>>) -> array<string> effects {alloc} {
+  var out: array<string> = array.new()
+  var k: u64 = 0
+  loop {
+    if k >= array.len(fonts) { break }
+    array.push(out, string.copy(str.view(array.borrow(fonts, k))))
+    k = k + 1
+  }
+  out
+}
+
+// Background analysis for the window: the job owns a copy of the document and starts its own worker, so the editor
+// keeps running; progress and cancellation travel through two files in the media session.
+pub type StabilizeJob = struct { document: editor.Document, filter: u64, target: StabilizeTarget, worker: string,
+  scratch: string, fonts: array<string>, progress: string, cancel: string }
+pub type StabilizeDone = struct { filter: u64, motion: string, frames: i64 }
+
+pub fn stabilize_progress_path(state: ref<app.App>) -> string effects {alloc} {
+  path.join(str.view(provider.media_root(struct.borrow(state, field=provider))), "stabilize.progress")
+}
+
+pub fn stabilize_cancel_path(state: ref<app.App>) -> string effects {alloc} {
+  path.join(str.view(provider.media_root(struct.borrow(state, field=provider))), "stabilize.cancel")
+}
+
+pub fn stabilize_job(state: ref<app.App>, filter: u64) -> result<StabilizeJob, string> effects {alloc, fs.write} {
+  var target: StabilizeTarget = try stabilize_target(struct.borrow(state, field=document), filter)
+  let worker: string = provider.worker_path(struct.borrow(state, field=provider))
+  if not provider.available(struct.borrow(state, field=provider)) or str.len(str.view(worker)) == 0 or
+     provider.kind_fake() == struct.get(struct.borrow(state, field=provider), field=kind) {
+    return result.err("[GA_STABILIZE_WORKER] Analysis needs the media worker")
+  }
+  let progress: string = stabilize_progress_path(state)
+  let cancel: string = stabilize_cancel_path(state)
+  timeline_media.clear_export_signals(str.view(cancel), str.view(progress))
+  let scratch: string = string.copy(str.view(struct.borrow(struct.borrow(state, field=provider), field=scratch)))
+  result.ok(StabilizeJob { document: editor.copy_document(struct.borrow(state, field=document)), filter: filter,
+    target: target, worker: string.copy(str.view(worker)), scratch: scratch,
+    fonts: copy_fonts(struct.borrow(state, field=fonts)), progress: progress, cancel: cancel })
+}
+
+// The task body: a private worker session, the measurement, then the worker closed.
+pub fn run_stabilize(job: StabilizeJob own) -> result<StabilizeDone, string>
+    effects {alloc, fs.meta, fs.read, fs.write, net, process, time} {
+  var owned: StabilizeJob = job
+  var engine: provider.Provider = provider.gcompose(str.view(struct.borrow(owned, field=worker)),
+    str.view(struct.borrow(owned, field=scratch)))
+  try provider.isolate_media(engine)
+  let scratch: string = path.join(str.view(provider.media_root(engine)), "stabilize-analysis")
+  let measured: result<string, string> = analyze_frames(engine, struct.borrow(owned, field=document),
+    struct.borrow(owned, field=target), struct.borrow(owned, field=fonts), str.view(scratch),
+    str.view(struct.borrow(owned, field=progress)), str.view(struct.borrow(owned, field=cancel)))
+  provider.shutdown(engine)
+  let motion: string = try measured
+  let frames: i64 = owned.target.last - owned.target.first + 1
+  result.ok(StabilizeDone { filter: owned.filter, motion: motion, frames: frames })
+}
+
+// Store a finished background analysis (undoable), when its filter still exists.
+pub fn apply_stabilize(state: ref<app.App>, finished: StabilizeDone own) -> Result effects {alloc} {
+  var done_job: StabilizeDone = finished
+  var landed: Result = set_filter_text_param(state, done_job.filter, "motion",
+    str.view(struct.borrow(done_job, field=motion)))
+  if not landed.ok { return landed }
+  done(str.view(analyzed_message(done_job.frames)), done_job.filter)
 }
 
 // ---------------------------------------------------------------------------

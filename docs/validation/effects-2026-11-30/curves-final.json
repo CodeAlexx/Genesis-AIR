@@ -1,0 +1,274 @@
+{
+ "cases": [
+  {
+   "mode": 0,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": null,
+   "passed": true
+  },
+  {
+   "mode": 1,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": null,
+   "passed": true
+  },
+  {
+   "mode": 2,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": null,
+   "passed": true
+  },
+  {
+   "mode": 3,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.01394783594371607,
+   "passed": true
+  },
+  {
+   "mode": 4,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05710470958811548,
+   "passed": true
+  },
+  {
+   "mode": 5,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.01394783594371607,
+   "passed": true
+  },
+  {
+   "mode": 6,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.002865426326172593,
+   "passed": true
+  },
+  {
+   "mode": 7,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.01394783594371607,
+   "passed": true
+  },
+  {
+   "mode": 8,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.03182487002583145,
+   "passed": true
+  },
+  {
+   "mode": 9,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.03182487002583134,
+   "passed": true
+  },
+  {
+   "mode": 10,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.015885731724596508,
+   "passed": true
+  },
+  {
+   "mode": 11,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.04893023357202819,
+   "passed": true
+  },
+  {
+   "mode": 12,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.04893023357202808,
+   "passed": true
+  },
+  {
+   "mode": 13,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.02444604300864317,
+   "passed": true
+  },
+  {
+   "mode": 14,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05592976490206991,
+   "passed": true
+  },
+  {
+   "mode": 15,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.0559297649020698,
+   "passed": true
+  },
+  {
+   "mode": 16,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.04544245713849748,
+   "passed": true
+  },
+  {
+   "mode": 17,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05693686034725187,
+   "passed": true
+  },
+  {
+   "mode": 18,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05693686034725176,
+   "passed": true
+  },
+  {
+   "mode": 19,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05576191566120614,
+   "passed": true
+  },
+  {
+   "mode": 20,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05707419154432214,
+   "passed": true
+  },
+  {
+   "mode": 21,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05707419154432203,
+   "passed": true
+  },
+  {
+   "mode": 22,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05672323404069801,
+   "passed": true
+  },
+  {
+   "mode": 23,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05605183707724348,
+   "passed": true
+  },
+  {
+   "mode": 24,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05605183707724337,
+   "passed": true
+  },
+  {
+   "mode": 25,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05568562055172266,
+   "passed": true
+  },
+  {
+   "mode": 26,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.053000032697904154,
+   "passed": true
+  },
+  {
+   "mode": 27,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.0530000326979041,
+   "passed": true
+  },
+  {
+   "mode": 28,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.04875802461062251,
+   "passed": true
+  },
+  {
+   "mode": 29,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.08072567548420156,
+   "passed": true
+  },
+  {
+   "mode": 30,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.08072567548420151,
+   "passed": true
+  },
+  {
+   "mode": 31,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.09711386500125352,
+   "passed": true
+  },
+  {
+   "mode": 32,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05686056523776839,
+   "passed": true
+  },
+  {
+   "mode": 33,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.05686056523776828,
+   "passed": true
+  },
+  {
+   "mode": 34,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.057715070463983276,
+   "passed": true
+  },
+  {
+   "mode": 35,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.004541738874538237,
+   "passed": true
+  },
+  {
+   "mode": 36,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.004541738874538133,
+   "passed": true
+  },
+  {
+   "mode": 37,
+   "frames": 17,
+   "worst": 0.0,
+   "linear_control": 0.002244166148949872,
+   "passed": true
+  }
+ ],
+ "failures": [],
+ "checks": 646,
+ "passed": true,
+ "binary_sha256": "a74df506977b38cae0acb7da1d1d79a8657a2a48ad17448e40a14679b57877f0"
+}

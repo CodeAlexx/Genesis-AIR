@@ -1,0 +1,344 @@
+// Stabilize filter: analysis stored in the project, plan and per-frame warp.
+//
+// The analysis is the AIR std.media.stabilize motion between consecutive frames of what the clip shows (source
+// frames of a media clip, child-sequence frames of a compound clip), measured on reduced frames and stored as the
+// filter's "motion" text parameter, so preview and export read the same data and plan the same corrections.
+// Controls: Strength (keyable, 0 = unchanged), Motion (0 Translation, 1 Rotation = similarity, 2 Perspective),
+// Smoothness (seconds of camera path smoothing) and Crop (the most each dimension may be zoomed away). The worker
+// resamples the picture through the planned warp (media: `WARP:` source token; compound: STABGROUP), with the
+// arithmetic of std.media.stabilize.warp_rgba_f32.
+//
+// A filter that was never analyzed keeps the earlier local translation correction (`STAB:` source token, Strength
+// default 0.5), so projects saved before analysis existed open and render exactly as they did.
+module genesis.stabilize
+
+import std.editor as editor
+import std.math as math
+import std.media.stabilize as stab
+import std.text as text
+
+pub type Header = struct { first: i64, count: u64, width: u32, height: u32, checksum: u64 }
+
+pub fn mode_names() -> array<string> effects {alloc} { ["Translation", "Rotation", "Perspective"] }
+
+pub fn mode_name(value: f64) -> string effects {alloc} {
+  var names: array<string> = mode_names()
+  let index: u64 = cast.sat(math.max(0.0, value))
+  if index >= array.len(names) { return string.copy("Rotation") }
+  string.copy(str.view(array.borrow(names, index)))
+}
+
+fn mode_of(value: f64) -> option<stab.Mode> effects {} {
+  if value == 0.0 { return option.some(stab.Mode.Translation) }
+  if value == 1.0 { return option.some(stab.Mode.Similarity) }
+  if value == 2.0 { return option.some(stab.Mode.Perspective) }
+  option.none()
+}
+
+// "genesis-stabilize 2 FIRST WIDTH HEIGHT CHECKSUM|" followed by std.media.stabilize.motions_text. CHECKSUM is the
+// FNV-1a 64 of the motions text; it is verified whenever the motions are parsed, and the header (read from at most
+// the first 160 bytes) keys the plan cache, so a rendered frame never rereads the whole analysis.
+pub fn checksum(value: str) -> u64 effects {} {
+  let data: view<byte> = str.bytes(value)
+  var h: u64 = 0xCBF29CE484222325
+  var k: u64 = 0
+  loop {
+    if k >= view.len(data) { break }
+    let b: u8 = cast.bits(view.get(data, k))
+    let wide: u64 = cast.wrap(b)
+    h = mul.wrap(h ^ wide, 0x100000001B3)
+    k = k + 1
+  }
+  h
+}
+
+fn header_end(value: str) -> option<u64> effects {} {
+  let data: view<byte> = str.bytes(value)
+  var k: u64 = 0
+  loop {
+    if k >= view.len(data) or k >= 160 { break }
+    let b: u8 = cast.bits(view.get(data, k))
+    if b == 124 { return option.some(k) }
+    k = k + 1
+  }
+  option.none()
+}
+
+pub fn header(value: str) -> option<Header> effects {alloc} {
+  let end: u64 = match header_end(value) { some(v) => v, none => { return option.none() } }
+  var head: array<string> = text.split(str.slice(value, 0, end), " ")
+  if array.len(head) != 6 or str.view(array.borrow(head, 0)) != "genesis-stabilize" or
+     str.view(array.borrow(head, 1)) != "2" { return option.none() }
+  let first: i64 = match text.parse_i64(str.view(array.borrow(head, 2))) { some(v) => v, none => { return option.none() } }
+  let width: u64 = match text.parse_u64(str.view(array.borrow(head, 3))) { some(v) => v, none => { return option.none() } }
+  let height: u64 = match text.parse_u64(str.view(array.borrow(head, 4))) { some(v) => v, none => { return option.none() } }
+  let sum: u64 = match text.parse_u64(str.view(array.borrow(head, 5))) { some(v) => v, none => { return option.none() } }
+  let rest: str = str.slice(value, end + 1, str.len(value))
+  if not str.starts_with(rest, "stabilize-motion 1 ") or first < 0 or width == 0 or height == 0 or
+     width > 16384 or height > 16384 { return option.none() }
+  // The pair count is the number right after "stabilize-motion 1 ".
+  let tail: str = str.slice(rest, 19, if str.len(rest) < 40 { str.len(rest) } else { 40 })
+  var count_text: array<string> = text.split(tail, ";")
+  let pairs: u64 = match text.parse_u64(str.view(array.borrow(count_text, 0))) { some(v) => v, none => { return option.none() } }
+  option.some(Header { first: first, count: pairs + 1, width: cast.wrap(width), height: cast.wrap(height), checksum: sum })
+}
+
+pub fn analyzed(doc: ref<editor.Document>, filter: u64) -> bool effects {alloc} {
+  let stored: string = editor.filter_text_param(doc, filter, "motion", "")
+  str.len(str.view(stored)) != 0
+}
+
+// Strength when the project stores none: full correction once analyzed, the earlier 0.5 before.
+pub fn strength_default(doc: ref<editor.Document>, filter: u64) -> f64 effects {alloc} {
+  if analyzed(doc, filter) { 1.0 } else { 0.5 }
+}
+
+// The analysis frame size: at most 480 wide, the picture's aspect, even dimensions.
+pub fn analysis_size(width: u32, height: u32) -> option<Header> effects {} {
+  if width == 0 or height == 0 { return option.none() }
+  var aw: u64 = cast.wrap(width)
+  if aw > 480 { aw = 480 }
+  aw = aw & ~1
+  let wide: u64 = cast.wrap(width)
+  let tall: u64 = cast.wrap(height)
+  var ah: u64 = aw * tall / wide
+  ah = ah & ~1
+  if aw < 64 or ah < 64 { return option.none() }
+  option.some(Header { first: 0, count: 0, width: cast.wrap(aw), height: cast.wrap(ah), checksum: 0 })
+}
+
+// Incremental analysis: push the reduced RGBA8 frames first..last in order, then finish.
+pub type Analyzer = struct { width: u32, height: u32, frames: u64, analysis: stab.Analysis,
+  previous: option<stab.Prepared>, motions: array<stab.Motion> }
+
+pub fn analyzer(width: u32, height: u32) -> Analyzer effects {alloc} {
+  Analyzer { width: width, height: height, frames: 0, analysis: stab.analysis_defaults(), previous: option.none(),
+    motions: array.new() }
+}
+
+pub fn push(state: ref<Analyzer>, rgba: view<byte>) -> result<unit, string> effects {alloc} {
+  var luma: stab.Plane = match stab.luma_rgba8(rgba, cast.wrap(state.width), cast.wrap(state.height), 1) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_DECODE] An analysis frame has the wrong size") },
+  }
+  let settings: stab.Analysis = struct.get(state, field=analysis)
+  var current: stab.Prepared = stab.prepare(luma, settings)
+  let earlier: option<stab.Prepared> = struct.replace(state, option.none(), field=previous)
+  match earlier {
+    none => {},
+    some(prev) => {
+      var before: stab.Prepared = prev
+      let motion: stab.Motion = stab.estimate(before, current, stab.Mode.Perspective, settings, state.frames)
+      array.push(struct.borrow(state, field=motions), motion)
+    },
+  }
+  let _ = struct.replace(state, option.some(current), field=previous)
+  state.frames = state.frames + 1
+  result.ok(())
+}
+
+pub fn finish(state: ref<Analyzer>, first: i64) -> result<string, string> effects {alloc} {
+  if state.frames < 2 { return result.err("[GA_STABILIZE_RANGE] The clip needs at least two frames") }
+  let motions: string = stab.motions_text(struct.borrow(state, field=motions))
+  result.ok(stored_text(first, state.width, state.height, str.view(motions)))
+}
+
+// The stored analysis text for motions measured on width x height frames starting at `first`.
+pub fn stored_text(first: i64, width: u32, height: u32, motions: str) -> string effects {alloc} {
+  var stored: string = string.copy("genesis-stabilize 2 ")
+  string.append(stored, string.from_int(first))
+  string.append(stored, " ")
+  string.append(stored, string.from_int(width))
+  string.append(stored, " ")
+  string.append(stored, string.from_int(height))
+  string.append(stored, " ")
+  string.append(stored, string.from_int(checksum(motions)))
+  string.append(stored, "|")
+  string.append(stored, motions)
+  stored
+}
+
+pub type Controls = struct { mode: f64, smoothness: f64, crop: f64 }
+
+pub fn controls(doc: ref<editor.Document>, filter: u64) -> Controls effects {alloc} {
+  Controls { mode: editor.filter_param(doc, filter, "mode", 1.0),
+    smoothness: editor.filter_param(doc, filter, "smoothness", 1.0),
+    crop: editor.filter_param(doc, filter, "crop", 0.1) }
+}
+
+pub fn controls_valid(c: ref<Controls>) -> bool effects {} {
+  option.is_some(mode_of(c.mode)) and math.is_finite(c.smoothness) and c.smoothness >= 0.0 and c.smoothness <= 10.0 and
+    math.is_finite(c.crop) and c.crop >= 0.0 and c.crop <= 0.45
+}
+
+// Planned corrections per (filter, analysis header, controls, rate). A plan covers the whole analyzed clip (zoom and
+// limits are global), so it is computed once and every rendered frame only reads its correction: the cost of a frame
+// does not grow with the clip length. A few entries are kept; the oldest is replaced.
+pub type CachedPlan = struct { filter: u64, key: string, first: i64, count: u64, plan: stab.Plan }
+pub type PlanCache = struct { entries: array<CachedPlan>, misses: u64, next: u64 }
+
+pub fn plan_cache() -> PlanCache effects {alloc} { PlanCache { entries: array.new(), misses: 0, next: 0 } }
+
+pub fn plan_misses(cache: ref<PlanCache>) -> u64 effects {} { cache.misses }
+
+// The stored analysis of a filter, borrowed from the document (no copy of a long analysis per frame).
+fn motion_slot(doc: ref<editor.Document>, filter: u64) -> option<u64> effects {} {
+  let params: ref<array<editor.FilterTextParam>> = struct.borrow(doc, field=filter_text_params)
+  var k: u64 = 0
+  loop {
+    if k >= array.len(params) { break }
+    let entry: ref<editor.FilterTextParam> = array.borrow(params, k)
+    if entry.filter == filter and str.view(struct.borrow(entry, field=name)) == "motion" { return option.some(k) }
+    k = k + 1
+  }
+  option.none()
+}
+
+fn cache_key(head: str, c: ref<Controls>, rate: f64) -> string effects {alloc} {
+  var key: string = string.copy(head)
+  string.append(key, "|")
+  string.append(key, str.view(string.from_float(c.mode)))
+  string.append(key, " ")
+  string.append(key, str.view(string.from_float(c.smoothness)))
+  string.append(key, " ")
+  string.append(key, str.view(string.from_float(c.crop)))
+  string.append(key, " ")
+  string.append(key, str.view(string.from_float(rate)))
+  key
+}
+
+fn plan_from(value: str, head: ref<Header>, c: ref<Controls>, rate: f64) -> result<stab.Plan, string> effects {alloc} {
+  let end: u64 = match header_end(value) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again") },
+  }
+  let motions_text: str = str.slice(value, end + 1, str.len(value))
+  if checksum(motions_text) != head.checksum {
+    return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again")
+  }
+  var motions: array<stab.Motion> = match stab.parse_motions(motions_text) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again") },
+  }
+  if array.len(motions) + 1 != head.count {
+    return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again")
+  }
+  let mode: stab.Mode = match mode_of(c.mode) { some(v) => v, none => stab.Mode.Similarity }
+  var settings: stab.Settings = stab.Settings { mode: mode, smoothness: c.smoothness * rate, crop: c.crop,
+    strength: 1.0, border: stab.Border.Inside }
+  let aspect: f64 = cast.float(head.width) / cast.float(head.height)
+  result.ok(stab.plan(motions, head.count, aspect, settings))
+}
+
+// The per-frame warp (output -> source, normalized picture coordinates) for `frame`: a source frame of a media
+// clip, a child-sequence frame of a compound clip. `fps` is that frame rate (Smoothness is in seconds).
+pub fn matrix_cached(doc: ref<editor.Document>, filter: u64, frame: i64, fps: f64, strength: f64,
+    cache: ref<PlanCache>) -> result<stab.Matrix, string> effects {alloc} {
+  var c: Controls = controls(doc, filter)
+  if not controls_valid(c) { return result.err("[GA_STABILIZE_CONTROL] A stabilize control is out of range") }
+  if not math.is_finite(strength) or strength < 0.0 or strength > 1.0 {
+    return result.err("[GA_STABILIZE_CONTROL] Stabilize strength must be between 0 and 1")
+  }
+  let slot: u64 = match motion_slot(doc, filter) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_ANALYSIS] Analyze the stabilized clip first") },
+  }
+  let entry: ref<editor.FilterTextParam> = array.borrow(struct.borrow(doc, field=filter_text_params), slot)
+  let value: str = str.view(struct.borrow(entry, field=value))
+  if str.len(value) == 0 { return result.err("[GA_STABILIZE_ANALYSIS] Analyze the stabilized clip first") }
+  let head: Header = match header(value) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again") },
+  }
+  let last: i64 = head.first + cast.wrap(head.count) - 1
+  if frame < head.first or frame > last {
+    return result.err("[GA_STABILIZE_ANALYSIS] The clip shows frames outside its analysis; analyze again")
+  }
+  if strength == 0.0 { return result.ok(stab.identity()) }
+  let rate: f64 = if fps > 0.0 and math.is_finite(fps) { fps } else { 30.0 }
+  let end: u64 = match header_end(value) { some(v) => v, none => 0 }
+  let key: string = cache_key(str.slice(value, 0, end), c, rate)
+  let entries: ref<array<CachedPlan>> = struct.borrow(cache, field=entries)
+  var k: u64 = 0
+  loop {
+    if k >= array.len(entries) { break }
+    let held: ref<CachedPlan> = array.borrow(entries, k)
+    if held.filter == filter and str.view(struct.borrow(held, field=key)) == str.view(key) {
+      return result.ok(stab.warp_at(struct.borrow(held, field=plan), cast.wrap(frame - held.first), strength))
+    }
+    k = k + 1
+  }
+  let plan: stab.Plan = try plan_from(value, head, c, rate)
+  let w: stab.Matrix = stab.warp_at(plan, cast.wrap(frame - head.first), strength)
+  cache.misses = cache.misses + 1
+  let fresh: CachedPlan = CachedPlan { filter: filter, key: key, first: head.first, count: head.count, plan: plan }
+  if array.len(struct.borrow(cache, field=entries)) < 8 {
+    array.push(struct.borrow(cache, field=entries), fresh)
+  } else {
+    let at: u64 = cache.next % 8
+    array.push(struct.borrow(cache, field=entries), fresh)
+    let last_slot: u64 = array.len(struct.borrow(cache, field=entries)) - 1
+    array.swap(struct.borrow(cache, field=entries), at, last_slot)
+    let _ = array.pop(struct.borrow(cache, field=entries))
+    cache.next = cache.next + 1
+  }
+  result.ok(w)
+}
+
+// The uncached form (lane D's compound contract): plans from scratch every call.
+pub fn matrix(doc: ref<editor.Document>, filter: u64, frame: i64, fps: f64, strength: f64)
+  -> result<stab.Matrix, string> effects {alloc} {
+  var cache: PlanCache = plan_cache()
+  matrix_cached(doc, filter, frame, fps, strength, cache)
+}
+
+// "m00,m01,m02,m10,m11,m12,m20,m21,m22" with round-trip decimals (WARP token and STABGROUP field).
+pub fn matrix_text(m: stab.Matrix) -> string effects {alloc} {
+  var out: string = string.from_float(m.m00)
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m01)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m02)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m10)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m11)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m12)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m20)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m21)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m22)))
+  out
+}
+
+// The source token of a media clip's frame. Analyzed: the plain source for an identity warp, otherwise
+// WARP:<matrix>:<source>. Never analyzed: the earlier local translation token STAB:<strength>:<source>.
+pub fn token(doc: ref<editor.Document>, filter: u64, source_frame: i64, fps: f64, strength: f64, source: str,
+    cache: ref<PlanCache>) -> result<string, string> effects {alloc} {
+  if not analyzed(doc, filter) {
+    var wrapped: string = text.concat("STAB:", str.view(string.from_float(strength)))
+    string.append(wrapped, ":")
+    string.append(wrapped, source)
+    return result.ok(wrapped)
+  }
+  let w: stab.Matrix = try matrix_cached(doc, filter, source_frame, fps, strength, cache)
+  if stab.is_identity(w) { return result.ok(string.copy(source)) }
+  var out: string = string.copy("WARP:")
+  string.append(out, str.view(matrix_text(w)))
+  string.append(out, ":")
+  string.append(out, source)
+  result.ok(out)
+}
+
+// Inspector status of a stabilize filter. A clip trimmed past its analysis is refused by the planner with
+// GA_STABILIZE_ANALYSIS; Analyze measures the current range again.
+pub fn status(doc: ref<editor.Document>, filter: u64) -> string effects {alloc} {
+  let stored: string = editor.filter_text_param(doc, filter, "motion", "")
+  if str.len(str.view(stored)) == 0 { return string.copy("Not analyzed") }
+  match header(str.view(stored)) {
+    none => string.copy("Analyze again"),
+    some(h) => {
+      var line: string = string.from_int(h.count)
+      string.append(line, " frames")
+      line
+    },
+  }
+}

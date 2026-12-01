@@ -1,0 +1,38 @@
+{
+  "schema": "genesis.stabgroup_protocol.v1",
+  "worker_sha256": "6d351f64571b4c8a2e63c57516e99136019c47fd21d7372e6509e7ac8f6a57c9",
+  "cases": [
+    {
+      "case": "identity",
+      "refused": true,
+      "reply": "ERR"
+    },
+    {
+      "case": "translate",
+      "refused": true,
+      "reply": "ERR"
+    },
+    {
+      "case": "rotate",
+      "refused": true,
+      "reply": "ERR"
+    },
+    {
+      "case": "rotate-scale-shift",
+      "refused": true,
+      "reply": "ERR"
+    },
+    {
+      "case": "perspective",
+      "refused": true,
+      "reply": "ERR"
+    }
+  ],
+  "refusals": [],
+  "threshold": 4e-05,
+  "threshold_reason": "float32 coordinate rounding: 4 ulp(128) x max neighbour step 1.0",
+  "maximum_error": 0.0,
+  "passed": true,
+  "worker_exit": 0,
+  "stderr_codes": []
+}

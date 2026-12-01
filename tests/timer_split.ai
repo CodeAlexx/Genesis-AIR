@@ -1,0 +1,27 @@
+// Split a Timer clip through the real command at a given playhead and save the result.
+module genesis.timer_split
+import "../src/app.ai" as app
+import "../src/commands.ai" as commands
+import "../src/provider.ai" as provider
+import std.text as text
+
+pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,io.write,process,time} {
+  if view.len(args) != 6 {return 2}
+  var state: app.App = app.app(provider.fake(view.get(args,1)))
+  var opened: commands.Result = commands.open_project(state,view.get(args,2))
+  if not opened.ok {io.write(str.view(commands.message(opened)))
+    return 1}
+  let clip: u64 = match text_u64(view.get(args,4)) {some(value)=>value,none=>{return 2},}
+  let frame: i64 = match text_i64(view.get(args,5)) {some(value)=>value,none=>{return 2},}
+  let _ = commands.select_only(state,clip)
+  let _ = commands.seek(state,frame)
+  var cut: commands.Result = commands.split_at_playhead(state)
+  io.write(str.view(commands.message(cut)))
+  io.write("\n")
+  if not cut.ok {return 1}
+  var saved: commands.Result = commands.save_project(state,view.get(args,3))
+  if saved.ok {0} else {1}
+}
+
+fn text_u64(value: str) -> option<u64> effects {} { text.parse_u64(value) }
+fn text_i64(value: str) -> option<i64> effects {} { text.parse_i64(value) }

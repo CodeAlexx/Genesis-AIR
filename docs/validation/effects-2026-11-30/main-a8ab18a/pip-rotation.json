@@ -1,0 +1,64 @@
+{
+  "cases": {
+    "unrotated-placement": {
+      "passed": true,
+      "inside": [
+        40,
+        40,
+        200
+      ]
+    },
+    "ninety-swaps-axes": {
+      "passed": true,
+      "top": [
+        40,
+        40,
+        200
+      ],
+      "side": [
+        200,
+        40,
+        40
+      ]
+    },
+    "positive-is-clockwise": {
+      "passed": true,
+      "down": [
+        40,
+        40,
+        200
+      ],
+      "up": [
+        200,
+        40,
+        40
+      ]
+    },
+    "keyed-rotation": {
+      "passed": true
+    },
+    "full-turn-matches-unrotated": {
+      "passed": true,
+      "border_pixels": 395,
+      "interior_pixels": 0
+    },
+    "rotated-transition-side": {
+      "passed": true,
+      "centre": [
+        40,
+        40,
+        200
+      ],
+      "corner": [
+        200,
+        40,
+        40
+      ]
+    },
+    "too-large": {
+      "passed": true,
+      "exit": 1
+    }
+  },
+  "passed": true
+}

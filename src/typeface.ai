@@ -1,12 +1,16 @@
-// Titles, timers and captions are drawn with TrueType faces through AIR's std.font, so any script
-// the installed fonts cover renders, not only ASCII. Every face found is a fallback for scalars
-// the earlier ones lack. GENESIS_FONT (colon-separated .ttf paths) puts faces ahead of the
+// Titles, timers and captions are drawn with TrueType faces through AIR's std.font, shaped by
+// std.font.shape (OpenType GSUB/GPOS: kerning, ligatures, Arabic joining, Indic reordering,
+// marks) and laid out by std.font.layout (Unicode bidi, script runs, font fallback, line
+// breaking), so any script the installed fonts cover renders correctly. Every face found is a
+// fallback for clusters the earlier ones lack. GENESIS_FONT (colon-separated .ttf paths) puts faces ahead of the
 // system ones. A size is a cap height in pixels, as the vector font's was, so titles keep their
 // size and placement.
 module genesis.typeface
 
 import std.draw as draw
 import std.font as font
+import std.font.layout as layout
+import std.font.style as style
 import std.geometry as geometry
 import std.math as math
 import std.text as text
@@ -25,6 +29,18 @@ pub fn defaults() -> array<string> effects {alloc} {
   array.push(out, string.copy("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"))
   array.push(out, string.copy("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf"))
   array.push(out, string.copy("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"))
+  // Complex scripts: Windows' Indic UI face and Noto's script faces on Linux.
+  array.push(out, string.copy("C:/Windows/Fonts/Nirmala.ttf"))
+  array.push(out, string.copy("C:/Windows/Fonts/seguiemj.ttf"))
+  var noto: array<string> = ["Arabic", "Hebrew", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil",
+    "Telugu", "Kannada", "Malayalam", "Thai", "Armenian", "Georgian", "Ethiopic"]
+  var i: u64 = 0
+  loop {
+    if i >= array.len(noto) { break }
+    array.push(out, text.concat("/usr/share/fonts/truetype/noto/NotoSans", str.view(text.concat(str.view(array.borrow(noto, i)),
+      "-Regular.ttf"))))
+    i = i + 1
+  }
   out
 }
 
@@ -103,33 +119,104 @@ fn hex(value: u64) -> string effects {alloc} {
   out
 }
 
-/// Refuse a line holding a scalar that no loaded face covers, naming it.
-pub fn covered(typeface: ref<font.Font>, line: str) -> result<unit, string> effects {alloc} {
-  var cursor: u64 = 0
+/// Refuse a layout that has a glyph no loaded face covers, naming the first such scalar.
+pub fn covered(value: str, laid: ref<layout.Layout>) -> result<unit, string> effects {alloc} {
+  if laid.missing == 0 { return result.ok(()) }
+  var i: u64 = 0
   loop {
-    if cursor >= str.len(line) { break }
-    let scalar: u32 = font.decode_at(line, cursor)
-    let before: u64 = font.missing_count(typeface)
-    let _ = font.glyph_slot(typeface, scalar)
-    if font.missing_count(typeface) != before {
+    if i >= layout.glyph_count(laid) { break }
+    let g: layout.Placed = layout.glyph_at(laid, i)
+    if g.gid == 0 {
+      var cursor: u64 = g.cluster
+      let scalar: u32 = font.decode_at(value, cursor)
       let code: u64 = cast.wrap(scalar)
       var detail: string = string.copy("no installed font has a glyph for U+")
       string.append(detail, str.view(hex(code)))
       string.append(detail, "; set GENESIS_FONT to a font that covers it")
       return result.err(detail)
     }
+    i = i + 1
   }
   result.ok(())
 }
 
-/// A white line with a dark drop shadow whose capitals start at `top`, the vector font's
-/// convention, so existing placements are unchanged.
-pub fn draw_label(canvas: ref<draw.Canvas>, typeface: ref<font.Font>, x: f64, top: f64,
-                  line: str, cap_height: f64) -> unit effects {alloc} {
-  let baseline: f64 = top + cap_height
-  let _ = font.draw_text(canvas, typeface, geometry.vec2(x + 2.0, baseline + 2.0), line, draw.rgb(0, 0, 0))
-  let _ = font.draw_text(canvas, typeface, geometry.vec2(x, baseline), line, draw.rgb(255, 255, 255))
-  ()
+/// Title styling and layout. Pixel quantities are already scaled to the canvas.
+/// Defaults: white, 2 px hard drop shadow, no outline or panel, kerning and ligatures on,
+/// centred on X, automatic direction, no wrapping, rows 1.3 cap heights apart.
+pub type TitleStyle = struct {
+  colour: draw.Color, colour2: draw.Color, gradient: bool,
+  outline: f64, outline_colour: draw.Color,
+  shadow: bool, shadow_distance: f64, shadow_softness: f64, shadow_opacity: f64,
+  box: f64,
+  kerning: bool, ligatures: bool, tracking: f64, leading: f64,
+  direction: u64, align: u64, wrap: f64
+}
+
+pub fn plain_style() -> TitleStyle effects {} {
+  TitleStyle {colour: draw.rgb(255, 255, 255), colour2: draw.rgb(255, 255, 255), gradient: false,
+    outline: 0.0, outline_colour: draw.rgb(0, 0, 0),
+    shadow: true, shadow_distance: 2.0, shadow_softness: 0.0, shadow_opacity: 1.0, box: 0.0,
+    kerning: true, ligatures: true, tracking: 0.0, leading: 1.0, direction: 0, align: 0, wrap: 0.0}
+}
+
+/// Lay out a title whose capitals are `cap_height` tall; X alignment is applied when drawing.
+pub fn title_layout(face: ref<layout.Typeface>, value: str, cap_height: f64, s: TitleStyle) -> layout.Layout
+    effects {alloc} {
+  var o: layout.Options = layout.options()
+  o.direction = if s.direction == 1 { layout.DIRECTION_LTR } else if s.direction == 2 { layout.DIRECTION_RTL }
+    else { layout.DIRECTION_AUTO }
+  o.width = s.wrap
+  o.tracking = s.tracking
+  let natural: f64 = layout.line_height(face)
+  o.leading = if natural > 0.0 { 1.3 * cap_height * s.leading / natural } else { 1.0 }
+  o.kerning = s.kerning
+  o.ligatures = s.ligatures
+  o.align = if s.align == 1 { layout.ALIGN_LEFT } else if s.align == 2 { layout.ALIGN_RIGHT }
+    else if s.align == 3 { layout.ALIGN_START } else if s.align == 4 { layout.ALIGN_END } else { layout.ALIGN_CENTER }
+  o.anchored = true
+  layout.layout(face, value, o)
+}
+
+/// Draw a laid-out title anchored at `x` (by its alignment) with the capitals of its first
+/// row starting at `top`, as the vector font placed them.
+pub fn draw_title(canvas: ref<draw.Canvas>, face: ref<layout.Typeface>, laid: ref<layout.Layout>, x: f64, top: f64,
+                  cap_height: f64, s: TitleStyle) -> unit effects {alloc} {
+  let origin: geometry.Vec2 = geometry.vec2(x, top + cap_height - layout.ascent(face))
+  if s.box > 0.0 {
+    // A translucent black panel behind each row, as before: from a third of a cap above the
+    // capitals to under the descenders.
+    let pad: f64 = cap_height * 0.35
+    let alpha: u8 = cast.sat(math.round(math.min(1.0, s.box) * 255.0))
+    var i: u64 = 0
+    loop {
+      if i >= layout.line_count(laid) { break }
+      let line: layout.Line = layout.line_at(laid, i)
+      let baseline: f64 = origin.y + line.baseline
+      match geometry.rect(x + line.left - pad, baseline - cap_height - pad, x + line.left + line.width + pad,
+          baseline + cap_height * 0.45) {
+        some(area) => { draw.fill_rect(canvas, area, draw.color(0, 0, 0, alpha)) }, none => { },
+      }
+      i = i + 1
+    }
+  }
+  var look: style.Style = style.plain()
+  look.fill = s.colour
+  look.fill_bottom = s.colour2
+  look.gradient = s.gradient
+  look.outline = s.outline
+  look.outline_colour = s.outline_colour
+  look.shadow = s.shadow and s.shadow_opacity > 0.0
+  look.shadow_dx = s.shadow_distance
+  look.shadow_dy = s.shadow_distance
+  look.shadow_blur = s.shadow_softness
+  look.shadow_colour = draw.color(0, 0, 0, cast.sat(math.round(math.min(1.0, s.shadow_opacity) * 255.0)))
+  style.draw_styled(canvas, face, laid, origin, look)
+}
+
+/// A white line with a dark 2 px drop shadow whose capitals start at `top` (captions, labels).
+pub fn draw_label(canvas: ref<draw.Canvas>, face: ref<layout.Typeface>, laid: ref<layout.Layout>, x: f64, top: f64,
+                  cap_height: f64) -> unit effects {alloc} {
+  draw_title(canvas, face, laid, x, top, cap_height, plain_style())
 }
 
 /// Title font families offered by the inspector. 0 keeps the configured default chain.
@@ -145,7 +232,13 @@ pub fn family_name(family: f64) -> string effects {alloc} {
 }
 
 pub fn align_name(align: f64) -> string effects {alloc} {
-  if align >= 1.5 { string.copy("Right") } else if align >= 0.5 { string.copy("Left") } else { string.copy("Center") }
+  if align >= 3.5 { string.copy("End") } else if align >= 2.5 { string.copy("Start") }
+  else if align >= 1.5 { string.copy("Right") } else if align >= 0.5 { string.copy("Left") } else { string.copy("Center") }
+}
+
+pub fn direction_name(direction: f64) -> string effects {alloc} {
+  if direction >= 1.5 { string.copy("Right to left") } else if direction >= 0.5 { string.copy("Left to right") }
+  else { string.copy("Auto") }
 }
 
 // Windows file stems for regular, bold, italic, bold italic; Linux equivalents follow.
@@ -163,8 +256,24 @@ fn family_files(family: u64, style: u64) -> array<string> effects {alloc} {
     else { ["DejaVuSans", "DejaVuSans-Bold", "DejaVuSans-Oblique", "DejaVuSans-BoldOblique"] }
   var out: array<string> = array.new()
   array.push(out, text.concat("C:/Windows/Fonts/", str.view(text.concat(str.view(array.borrow(windows, style)), ".ttf"))))
+  // Linux: the metric-compatible Liberation faces for Arial and Times New Roman, Liberation
+  // Sans Narrow Bold for Impact; DejaVu (below) for the others and as the next fallback.
+  if family == 1 or family == 3 or family == 4 {
+    var liberation: array<string> = if family == 1 {
+        ["LiberationSans-Regular", "LiberationSans-Bold", "LiberationSans-Italic", "LiberationSans-BoldItalic"] }
+      else if family == 3 { ["LiberationSerif-Regular", "LiberationSerif-Bold", "LiberationSerif-Italic", "LiberationSerif-BoldItalic"] }
+      else { ["LiberationSansNarrow-Bold", "LiberationSansNarrow-Bold", "LiberationSansNarrow-BoldItalic", "LiberationSansNarrow-BoldItalic"] }
+    array.push(out, text.concat("/usr/share/fonts/truetype/liberation/", str.view(text.concat(str.view(array.borrow(liberation, style)),
+      ".ttf"))))
+  }
   array.push(out, text.concat("/usr/share/fonts/truetype/dejavu/", str.view(text.concat(str.view(array.borrow(linux, style)), ".ttf"))))
   array.push(out, text.concat("/usr/share/fonts/TTF/", str.view(text.concat(str.view(array.borrow(linux, style)), ".ttf"))))
+  // Noto equivalents for Linux systems without a DejaVu style (often the obliques).
+  var noto: array<string> = if family == 2 or family == 3 {
+      ["NotoSerif-Regular", "NotoSerif-Bold", "NotoSerif-Italic", "NotoSerif-BoldItalic"] }
+    else if family == 5 { ["NotoSansMono-Regular", "NotoSansMono-Bold", "NotoSansMono-Regular", "NotoSansMono-Bold"] }
+    else { ["NotoSans-Regular", "NotoSans-Bold", "NotoSans-Italic", "NotoSans-BoldItalic"] }
+  array.push(out, text.concat("/usr/share/fonts/truetype/noto/", str.view(text.concat(str.view(array.borrow(noto, style)), ".ttf"))))
   out
 }
 
@@ -186,46 +295,4 @@ pub fn styled_paths(defaults: ref<array<string>>, family: u64, bold: bool, itali
     array.push(out, string.copy(str.view(array.borrow(defaults, i))))
     i = i + 1 }
   out
-}
-
-/// Title styling. Defaults (white, drop shadow, no outline, no box) draw exactly as
-/// `draw_label`. Outline rings are drawn in black around the glyphs; the box is a
-/// translucent black panel behind the measured line.
-pub type TextStyle = struct { colour: draw.Color, outline: f64, shadow: bool, box: f64 }
-
-pub fn plain_style() -> TextStyle effects {} {
-  TextStyle {colour: draw.rgb(255, 255, 255), outline: 0.0, shadow: true, box: 0.0}
-}
-
-pub fn draw_styled(canvas: ref<draw.Canvas>, typeface: ref<font.Font>, x: f64, top: f64,
-                   line: str, cap_height: f64, style: TextStyle) -> unit effects {alloc} {
-  let baseline: f64 = top + cap_height
-  if style.box > 0.0 {
-    let pad: f64 = cap_height * 0.35
-    let width: f64 = font.measure(typeface, line)
-    let alpha: u8 = cast.sat(math.round(math.min(1.0, style.box) * 255.0))
-    match geometry.rect(x - pad, top - pad, x + width + pad, baseline + cap_height * 0.45) {
-      some(area) => { draw.fill_rect(canvas, area, draw.color(0, 0, 0, alpha)) }, none => { },
-    }
-  }
-  if style.shadow {
-    let _ = font.draw_text(canvas, typeface, geometry.vec2(x + 2.0, baseline + 2.0), line, draw.rgb(0, 0, 0))
-  }
-  if style.outline > 0.0 {
-    // Concentric rings of offset copies approximate a stroke without gaps.
-    var radius: f64 = style.outline
-    loop {
-      if radius <= 0.0 { break }
-      let steps: u64 = cast.sat(math.max(8.0, math.ceil(radius * 6.2832)))
-      var k: u64 = 0
-      loop { if k >= steps { break }
-        let angle: f64 = cast.float(k) * 6.283185307179586 / cast.float(steps)
-        let _ = font.draw_text(canvas, typeface, geometry.vec2(x + radius * math.cos(angle),
-          baseline + radius * math.sin(angle)), line, draw.rgb(0, 0, 0))
-        k = k + 1 }
-      radius = radius - 1.0
-    }
-  }
-  let _ = font.draw_text(canvas, typeface, geometry.vec2(x, baseline), line, style.colour)
-  ()
 }

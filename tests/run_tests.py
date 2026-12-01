@@ -452,6 +452,13 @@ def main():
         report = json.loads((Path(temporary) / "keyframe-controls-tests.json").read_text())["payload"]
         assert report["status"] == "pass", report
         print(f"  keyframe controls: {report['checks']} shared UI/controller checks")
+    with TemporaryDirectory(prefix="genesis-title-layout-") as temporary:
+        env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
+        done = run([airc, "run", HERE / "title_layout.ai", "--mode", "release", "--", temporary], env)
+        assert done.returncode == 0, done.stdout + done.stderr
+        report = json.loads((Path(temporary) / "title-layout-tests.json").read_text())["payload"]
+        assert report["status"] == "pass", report
+        print(f"  title layout: {report['checks']} shaping/bidi/typography checks")
     with TemporaryDirectory(prefix="genesis-track-automation-") as temporary:
         env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
         done = run([airc, "run", HERE / "track_automation.ai", "--mode", "release", "--provider", "hash.sha256=portable", "--", temporary], env)
@@ -507,6 +514,13 @@ def main():
         report = json.loads((Path(temporary) / "filter-transactions-tests.json").read_text())["payload"]
         assert report["status"] == "pass", report
         print(f"  filter transactions: {report['checks']} actual command/history checks")
+    with TemporaryDirectory(prefix="genesis-stabilize-plan-") as temporary:
+        env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
+        done = run([airc, "run", HERE / "stabilize_plan.ai", "--mode", "release", "--", temporary], env)
+        assert done.returncode == 0, done.stdout + done.stderr
+        report = json.loads((Path(temporary) / "stabilize-plan-tests.json").read_text())["payload"]
+        assert report["status"] == "pass", report
+        print(f"  stabilize planning: {report['checks']} legacy/WARP/refusal/compound-matrix checks")
     with TemporaryDirectory(prefix="genesis-waveform-visual-") as temporary:
         env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
         done = run([airc, "run", HERE / "waveform_visual.ai", "--mode", "release",
@@ -716,6 +730,43 @@ def main():
                         "--report", Path(temporary) / "upper-transition-media.json"], env)
             assert done.returncode == 0, done.stdout + done.stderr
             print("  upper transition media: complete lower-gap masters and ordered side previews")
+        with TemporaryDirectory(prefix="genesis-effect-params-") as temporary:
+            env = dict(os.environ, AIR_STDLIB=str(stdlib))
+            client = Path(temporary) / "genesis-effect-wire"
+            done = run([airc, "build", HERE / "effect_wire.ai", "--mode", "release", "-o", client], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            for phase in ("prepare", "wire", "pixels", "order", "curves"):
+                done = run([sys.executable, HERE / "effect_params.py", "--binary", binary.resolve(), "--client", client,
+                            "--worker", worker.resolve(), "--work", Path(temporary) / "work", "--phase", phase,
+                            "--report", Path(temporary) / f"effect-params-{phase}.json"], env)
+                assert done.returncode == 0, done.stdout + done.stderr
+            print("  picture parameters: schema walk, evaluated wire, per-value masters/previews, stack order and 38 curves")
+            done = run([sys.executable, HERE / "base_side_transitions.py", "--binary", binary.resolve(),
+                        "--worker", worker.resolve(), "--previews",
+                        "--report", Path(temporary) / "base-side-transitions.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  bottom-seam sides: Blend/PiP/rotation/Chroma key composed against a transparent lower")
+            done = run([sys.executable, HERE / "compound_transition_sides.py", "--binary", binary.resolve(),
+                        "--worker", worker.resolve(), "--report", Path(temporary) / "compound-transition-sides.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  compound transition sides: bottom and upper seams, all kinds")
+            done = run([sys.executable, HERE / "stabgroup_protocol.py", "--worker", worker.resolve(),
+                        "--report", Path(temporary) / "stabgroup-protocol.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  compound Stabilize warp protocol: file and snapshot forms, refusals and recovery")
+            done = run([sys.executable, HERE / "compound_stabilize.py", "--binary", binary.resolve(),
+                        "--worker", worker.resolve(), "--client", client, "--work", Path(temporary) / "compound-stabilize",
+                        "--report", Path(temporary) / "compound-stabilize.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  compound Stabilize: analyzed group warp exact, jitter reduced, never-analyzed refused")
+            timer_client = Path(temporary) / "genesis-timer-split"
+            done = run([airc, "build", HERE / "timer_split.ai", "--mode", "release", "-o", timer_client], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            done = run([sys.executable, HERE / "timer_split.py", "--binary", binary.resolve(), "--worker", worker.resolve(),
+                        "--client", timer_client, "--work", Path(temporary) / "timer-split",
+                        "--report", Path(temporary) / "timer-split.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  Timer Split: every master frame unchanged, restarted count control differs")
 
     print("genesis-air: tests complete")
     return 1 if args.media and real_blocked else 0

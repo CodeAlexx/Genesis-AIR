@@ -1531,8 +1531,10 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
 - Both build scripts apply the shared `patches/air-editor.patch` overlay to the pinned
   SDK. Split preserves filter instances, full automation curves and representable source
   offsets. Cuts with fractional source phases, cuts inside active scalar fades,
-  animated speed/fade lengths, or enabled Timer/Delay/Reverb refuse with
-  `GA_SPLIT_CONTEXT`; document and undo/redo remain unchanged. Head/tail trims now
+  animated speed/fade lengths, or enabled Delay/Reverb refuse with
+  `GA_SPLIT_CONTEXT`; document and undo/redo remain unchanged. A Timer keeps counting
+  across Split and head trims through its `origin` parameter (AIR `std.ui.editor`
+  work/gen-D). Head/tail trims now
   preserve representable forward/reverse source samples and complete clip-local
   automation curves. An unsupported phase, partial edited fade or temporal effect
   context refuses with `GA_TRIM_CONTEXT`; refusals and clamped no-ops preserve redo.
@@ -1559,7 +1561,8 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
   canvases still cost substantial memory and computation. A short headless comparison
   improves serial preparation from 1.175 to 12.928 pictures/s, excluding audio and native
   presentation; responsive compound 4K60 remains unproved. Parent
-  Stabilize refuses with `GA_VIDEO_NESTED_HISTORY` until group history is available.
+  Stabilize renders once analyzed (the group picture is warped with `STABGROUP`); a
+  never-analyzed parent Stabilize refuses with `GA_VIDEO_NESTED_HISTORY`.
   Direct and compound waveforms now show processed stereo audio, including child mixing,
   parent effects, trims and rate. Content changes invalidate peaks; viewport-only
   requests reuse them, and held pictures show silence. Cold changed buses still
@@ -1581,8 +1584,16 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
 - Text uses per-scalar TrueType glyphs. Complex shaping and right-to-left layout need more
   work. Captions use a fixed lower-third position. Uncovered glyphs are refused with their
   Unicode code point.
-- Stabilize estimates translation within 24 output pixels. Rotation, perspective and long
-  camera-path smoothing are not implemented.
+- Stabilize measures the clip with **Analyze** (AIR `std.media.stabilize`: tracked corners and
+  a robust translation, rotation/zoom or perspective fit between frames) and stores that
+  analysis in the project. **Motion** picks Translation, Rotation or Perspective, **Smoothness**
+  is the camera-path smoothing in seconds and **Crop** the most of each side the automatic zoom
+  may remove; Strength keys as before. Preview and export plan the same per-frame warp from the
+  stored analysis. A filter that was never analyzed keeps the earlier local translation
+  correction, so older projects render as before. Trimming a clip past its analysis is refused
+  with `GA_STABILIZE_ANALYSIS` until it is analyzed again. Analysis runs in the window loop and
+  blocks the editor while it measures (about 25 ms per frame plus decoding; analysis frames are at most
+  480 pixels wide).
 - Worker exchanges have bounded deadlines and preview runs outside the window thread.
   Reload or Relink is needed after replacing source media or a LUT file in place.
 - Export cancellation takes effect between frames; a slow frame finishes first. Output

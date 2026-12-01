@@ -64,7 +64,11 @@ whole-source sustained playback or every raw presentation being unique.
   desktop parity. Fullscreen 4K is explicitly deferred by the user; compound
   4K60, all footage and whole-source sustained playback remain unqualified.
 - Mappings for 31 video/20 audio filters and representative master/preview checks
-  do not establish every parameter, order, animated curve or composition.
+  do not establish every parameter, order, animated curve or composition (R19
+  scope). Since 2026-11-30 every picture parameter, 12 measured stack-order pairs
+  and all 38 key interpolation modes have Linux model/compositor receipts against
+  an independent reference ([coverage](CONTROL_COVERAGE.md#effect-parameters-stack-order-key-curves-and-seam-sides-on-2026-11-30));
+  they still need the Windows run listed there.
   Track/audio-filter automation and live scrub sound remain incomplete. Clip Pan
   curves render exactly over memoryless chains since R22
   ([R22 checkpoint](PRO_EDITING_R22_2026-10-13.md)); before stateful filters they
@@ -82,17 +86,32 @@ whole-source sustained playback or every raw presentation being unique.
   ceil-frame silence padding. The six measured native tail outputs pass in
   their declared domain; unsupported tail/history combinations remain guarded.
 - Upper transitions have maintained side-processing and lower-gap pixel gates.
-  Nonzero PiP rotation on transition sides, direct compound clips as transition
-  sides and incoming overlay-only edits on base transitions remain refused.
-- Text lays out right-to-left rows (simplified bidi) and joins Arabic through
-  presentation forms since R22; OpenType GSUB/GPOS shaping (Indic, general
-  ligatures, mark positioning), explicit embeddings and richer typography remain
-  missing. Titles choose among seven font families with bold/italic, colour,
-  outline, drop shadow, translucent box and left/centre/right alignment (R23);
-  per-character styling and arbitrary installed-font selection are not offered.
-  Unsupported glyphs are coded refusals. Stabilize covers local
-  translation up to 96 output pixels (canvas-scaled, R22), not
-  rotation/perspective/path smoothing.
+  At R19, nonzero PiP rotation on transition sides, direct compound clips as
+  transition sides and incoming overlay-only edits on base transitions were
+  refused (rotated upper sides render since R25). Since 2026-11-30 (`work/D`,
+  Linux receipts) bottom seams compose Blend/Size & Position (including rotation)/
+  Chroma-key sides against a transparent lower picture, and direct compound sides
+  have bottom and upper seam pixel gates; Windows runs are pending.
+- Since 2026-12-01 (`work/D`, Linux receipts) an analyzed Stabilize on a compound
+  clip renders (`STABGROUP` warp of the group picture, `compound_stabilize.py`), and
+  a Timer keeps counting across Split and head trims (`timer_split.py`; needs the
+  AIR `std.ui.editor` change on work/gen-D). A never-analyzed compound Stabilize
+  still refuses with `GA_VIDEO_NESTED_HISTORY`. Windows runs are pending.
+- R24 (2026-11-30, measured on Linux; Windows native proof pending): titles,
+  timer and captions are shaped by AIR's OpenType engine (kerning, ligatures,
+  Arabic joining, Indic reordering, marks) and laid out by the full Unicode
+  bidi and line-breaking algorithms. Titles add start/end alignment, direction,
+  wrap width, kerning/ligature switches, tracking, line spacing, gradient fill,
+  outline colour and shadow distance/softness/opacity on top of R23's families,
+  bold/italic, colour, outline, shadow, box and alignment
+  (docs/TITLE_TYPOGRAPHY_R24_2026-11-30.md). Per-character styling and
+  arbitrary installed-font selection are not offered.
+  Unsupported glyphs are coded refusals. Analyzed Stabilize covers
+  translation, rotation/zoom and perspective with camera-path smoothing and
+  a crop budget (Linux-measured, lane F 2026-11-30); the Windows checks are
+  the worker build with the regenerated patch, `tests/stabilize_media.py`
+  and an interactive Analyze/Motion/Smoothness/Crop pass. Never-analyzed
+  filters keep the R22 local translation (up to 96 output pixels).
 - Physical audio/video latency, reference-monitor HDR and scene-linear
   compositing remain outside these checks. Cold complete-audio preparation has
   cache I/O/startup costs; `Preparing audio` is asynchronous rather than a promise

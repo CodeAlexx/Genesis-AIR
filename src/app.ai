@@ -23,6 +23,7 @@ import "typeface.ai" as typeface
 import "ui_text.ai" as ui_text
 import "linked_media.ai" as linked_media
 import "audio_endpoint.ai" as endpoint
+import "stabilize.ai" as stabilize
 
 // The panels a keystroke can be aimed at. The filter stack, the properties column and the
 // mixer used to be panels of their own; they are tabs of the dock now, and `chrome` decides
@@ -157,6 +158,10 @@ pub type App = struct {
   media_revision: u64,
   project_epoch: u64,
   window_timing_requested: bool,
+  stabilize_requested: u64,
+  stabilize_running: u64,
+  stabilize_percent: u64,
+  stabilize_plans: stabilize.PlanCache,
   document_revision: u64,
   waveforms: array<Waveform>,
   visual_waveforms: array<VisualWaveform>,
@@ -209,7 +214,8 @@ pub fn app(engine: provider.Provider own) -> App effects {alloc} {
     pending_project: no_project_request(), recovery_file: string.new(), recovered_file: string.new(),
     recovery_lease: option.none(), recovered_lease: option.none(),
     project_path: string.new(), status: string.copy("New project"), dirty: false,
-    running: true, export_profile: 0, frames_painted: 0, fullscreen: 0, media_revision: 0, project_epoch: 0, window_timing_requested:false, document_revision: 0, waveforms: array.new(), visual_waveforms:array.new(),
+    running: true, export_profile: 0, frames_painted: 0, fullscreen: 0, media_revision: 0, project_epoch: 0, window_timing_requested:false, stabilize_requested:0, stabilize_running:0, stabilize_percent:0,
+    stabilize_plans: stabilize.plan_cache(), document_revision: 0, waveforms: array.new(), visual_waveforms:array.new(),
     waveform_pending:0,waveform_failed:false,timeline_follow_program:true,
     visual_cache_epoch:0,visual_receipt_epoch:0,visual_receipt_document:0,
     visual_receipt_media:0,visual_receipt_project:0,visual_receipt_body:string.new(),

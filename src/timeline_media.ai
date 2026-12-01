@@ -15,14 +15,16 @@ import std.text as text
 import std.system as system
 import std.timeline as timeline
 import std.font as font
+import std.font.layout as layout
 import "chrome.ai" as chrome
 import "provider.ai" as provider
 import "typeface.ai" as typeface
-import "bidi.ai" as bidi
 import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "picture_memory.ai" as picture_memory
 import "audio_endpoint.ai" as endpoint
+import "stabilize.ai" as stabilize
+import std.media.stabilize as stab
 
 type SourceInfo = struct {path: string, frames: i64, fps: f64, audio: bool, online: bool}
 
@@ -114,10 +116,12 @@ fn source_path(doc: ref<editor.Document>, clip: editor.Clip) -> option<string> e
 
 // Stabilization acts on decoded source frames before clip-local color/spatial
 // effects and compositing. The worker keeps the real media path inside this
-// source token, so audio always reads the original source.
+// source token (WARP:<warp>:<path>, planned by genesis.stabilize from the
+// analysis stored in the project), so audio always reads the original source.
 fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
-                source: string) -> result<string, string> effects {alloc} {
+                source: string, plans: ref<stabilize.PlanCache>) -> result<string, string> effects {alloc} {
   var amount: f64 = 0.0
+  var chosen: u64 = 0
   var index: u32 = 0
   loop {
     match editor.filter_at(doc, clip.id, index) {
@@ -125,7 +129,9 @@ fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
       some(filter) => {
         if editor.filter_enabled(doc, filter) and
            str.eq(str.view(editor.filter_kind(doc, filter)), "stabilize") {
-          amount = filter_value(doc, clip, filter, "stabilize", frame, "strength", 0.5)
+          amount = filter_value(doc, clip, filter, "stabilize", frame, "strength",
+            stabilize.strength_default(doc, filter))
+          chosen = filter
           if not math.is_finite(amount) or amount < 0.0 or amount > 1.0 {
             return result.err("stabilize strength must be between 0 and 1")
           }
@@ -135,10 +141,11 @@ fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
     index = index + 1
   }
   if amount == 0.0 { return result.ok(string.copy(str.view(source))) }
-  var wrapped: string = text.concat("STAB:", str.view(string.from_float(amount)))
-  string.append(wrapped, ":")
-  string.append(wrapped, str.view(source))
-  result.ok(wrapped)
+  let fps: f64 = match editor.source_slot(doc, clip.source) {
+    none => 30.0,
+    some(slot) => struct.get(array.borrow(struct.borrow(doc, field=sources), slot), field=fps),
+  }
+  stabilize.token(doc, chosen, source_frame(doc, clip, frame), fps, amount, str.view(source), plans)
 }
 
 // The clip's Rate property and enabled Speed filters describe the same retime.
@@ -241,8 +248,10 @@ fn apply_filter(doc: ref<editor.Document>, clip: editor.Clip, values: ref<array<
   if str.eq(str.view(kind), "speed") or str.eq(str.view(kind), "opacity") {
     return true
   } else if str.eq(str.view(kind), "stabilize") {
-    let amount: f64 = filter_value(doc, clip, filter, "stabilize", frame, "strength", 0.5)
-    return math.is_finite(amount) and amount >= 0.0 and amount <= 1.0
+    let amount: f64 = filter_value(doc, clip, filter, "stabilize", frame, "strength",
+      stabilize.strength_default(doc, filter))
+    var controls: stabilize.Controls = stabilize.controls(doc, filter)
+    return math.is_finite(amount) and amount >= 0.0 and amount <= 1.0 and stabilize.controls_valid(controls)
   } else if str.eq(str.view(kind), "blend") and overlay {
     let selected: f64 = filter_value(doc, clip, filter, str.view(kind), frame, "mode", 0.0)
     let mode: i64 = cast.sat(selected)
@@ -275,7 +284,7 @@ fn apply_filter(doc: ref<editor.Document>, clip: editor.Clip, values: ref<array<
   } else if str.eq(str.view(kind), "blur") and not overlay {
     put_f(values, 35, filter_value(doc, clip, filter, str.view(kind), frame, "radius", 0.0))
   } else if str.eq(str.view(kind), "grain") and not overlay {
-    put_f(values, 72, filter_value(doc, clip, filter, str.view(kind), frame, "amount", 0.0))
+    put_f(values, 72, filter_value(doc, clip, filter, str.view(kind), frame, "amount", 0.2))
   } else if str.eq(str.view(kind), "hue") and not overlay {
     put_f(values, 51, filter_value(doc, clip, filter, str.view(kind), frame, "shift", 0.0))
   } else if str.eq(str.view(kind), "gamma") and not overlay {
@@ -310,7 +319,8 @@ fn apply_filter(doc: ref<editor.Document>, clip: editor.Clip, values: ref<array<
   } else if str.eq(str.view(kind), "rotate") and not overlay {
     put_f(values, 33, filter_value(doc, clip, filter, str.view(kind), frame, "angle", 0.0))
   } else if str.eq(str.view(kind), "flip") and not overlay {
-    put(values, 49, if filter_value(doc, clip, filter, str.view(kind), frame, "vertical", 0.0) >= 0.5 { "2" } else { "0" })
+    // Flip always mirrors the picture; the Vertical switch selects the axis.
+    put(values, 49, if filter_value(doc, clip, filter, str.view(kind), frame, "vertical", 0.0) >= 0.5 { "2" } else { "1" })
   } else if str.eq(str.view(kind), "mirror") and not overlay {
     put(values, 93, if filter_value(doc, clip, filter, str.view(kind), frame, "horizontal", 1.0) >= 0.5 { "1" } else { "0" })
   } else if (str.eq(str.view(kind), "invert") or str.eq(str.view(kind), "sepia") or
@@ -466,7 +476,10 @@ pub fn key_supported(param: str) -> bool effects {alloc} {
   if str.eq(kind, "text") {
     return str.eq(name, "size") or str.eq(name, "x") or str.eq(name, "y") or
       str.eq(name, "color_r") or str.eq(name, "color_g") or str.eq(name, "color_b") or
-      str.eq(name, "outline") or str.eq(name, "box")
+      str.eq(name, "outline") or str.eq(name, "box") or str.eq(name, "tracking") or str.eq(name, "leading") or
+      str.eq(name, "outline_r") or str.eq(name, "outline_g") or str.eq(name, "outline_b") or
+      str.eq(name, "shadow_distance") or str.eq(name, "shadow_softness") or str.eq(name, "shadow_opacity") or
+      str.eq(name, "color2_r") or str.eq(name, "color2_g") or str.eq(name, "color2_b")
   }
   if str.eq(kind, "timer") { return str.eq(name, "size") }
   if str.eq(kind, "lut3d") {
@@ -492,8 +505,8 @@ pub fn key_supported(param: str) -> bool effects {alloc} {
   false
 }
 
-// Overlay-only controls need a lower picture at this timeline frame. An incoming
-// transition side is prepared independently and cannot use these composition fields.
+// Overlay-only controls need a lower picture at this timeline frame, or a
+// transition side that is composed against its (possibly transparent) lower lane.
 pub fn key_layer_supported(doc: ref<editor.Document>, clip: editor.Clip, kind: str,
                            frame: i64) -> bool effects {alloc} {
   if not str.eq(kind,"blend") and not str.eq(kind,"size_position") and
@@ -509,7 +522,8 @@ pub fn key_layer_supported(doc: ref<editor.Document>, clip: editor.Clip, kind: s
         some(id)=>{
           if track == clip.track {
             let transition:editor.Transition=option.unwrap(editor.transition(doc,id))
-            if not lower and not transition_lower_span(doc,transition) { return false }
+            // Bottom seams compose a side carrying these controls against a
+            // transparent lower picture, so either side may animate them.
             match transition_pair(doc,track,transition.center) {
               none=>{return false},some(pair)=>{
                 return pair.outgoing.id==clip.id or pair.incoming.id==clip.id
@@ -679,7 +693,8 @@ fn wire_line(values: ref<array<string>>, kind: str, out: str) -> string effects 
 
 fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
                    strict: bool, base_override: str, upper_override: str,
-                   incoming_override: str, base_fade_prepassed: bool)
+                   incoming_override: str, base_fade_prepassed: bool,
+                   plans: ref<stabilize.PlanCache>)
                    -> result<string, string> effects {alloc} {
   var values: array<string> = neutral()
   var visible: u64 = 0
@@ -715,7 +730,7 @@ fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
             string.copy(incoming_override)
           } else { match source_path(doc, pair.incoming) {
             none => { return result.err("the transition's incoming source is unavailable") },
-            some(value) => try picture_path(doc, pair.incoming, frame, value),
+            some(value) => try picture_path(doc, pair.incoming, frame, value, plans),
           } }
           chosen = option.some(pair.outgoing)
           put_i(values, 16, worker_kind)
@@ -755,7 +770,7 @@ fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
                 let prepassed: bool = str.len(str.view(chosen_override)) != 0
                 let path: string = if prepassed { chosen_override }
                   else { match source_path(doc, clip) {
-                    some(value) => try picture_path(doc, clip, frame, value),
+                    some(value) => try picture_path(doc, clip, frame, value, plans),
                     none => { return result.err("a visible clip has no online video source") },
                   } }
                 let source_at: i64 = if prepassed { 0 } else { source_frame(doc, clip, frame) }
@@ -786,11 +801,12 @@ fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
 
 pub fn frame_line(doc: ref<editor.Document>, frame: i64, kind: str, out: str)
                   -> result<string, string> effects {alloc} {
+  var plans: stabilize.PlanCache = stabilize.plan_cache()
   match editor.subtitle_at(doc, doc.active, frame) {
     some(id) => { return result.err("subtitles need a frame plan") },
     none => { },
   }
-  frame_line_core(doc, frame, kind, out, true, "", "", "", false)
+  frame_line_core(doc, frame, kind, out, true, "", "", "", false, plans)
 }
 
 fn layer_path(prefix: str, number: u64) -> string effects {alloc} {
@@ -815,7 +831,7 @@ fn preclip_path(prefix: str, slot: u64) -> string effects {alloc} {
 // controls run in the composition pass. Crop and Mask clear alpha in this per-clip
 // pass, allowing lower lanes to show through their cleared areas.
 fn preclip_line(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
-                out: str, upper: bool)
+                out: str, upper: bool, plans: ref<stabilize.PlanCache>)
                 -> result<option<string>, string> effects {alloc} {
   var values: array<string> = neutral()
   var active: bool = false
@@ -848,7 +864,7 @@ fn preclip_line(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
   if not active { return result.ok(option.none()) }
   if upper { put(values, 107, "1") }
   let path: string = match source_path(doc, clip) {
-    some(value) => try picture_path(doc, clip, frame, value),
+    some(value) => try picture_path(doc, clip, frame, value, plans),
     none => { return result.err("an upper clip has no online video source") },
   }
   put(values, 0, str.view(provider.wire_path(str.view(path))))
@@ -930,7 +946,14 @@ fn raster_clip_text(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
               "size", 36.0)
             if size < 4.0 or size > 200.0 { return result.err("text size is out of range") }
             let content: string = if str.eq(str.view(kind), "timer") {
-              timeline.timecode(frame - clip.start, editor.sequence_fps(doc, doc.active))
+              // Split/trim keep a timer's count in its origin (std.editor).
+              let origin: f64 = editor.filter_param(doc, filter, "origin", 0.0)
+              if not math.is_finite(origin) or origin != math.floor(origin) or
+                 math.abs(origin) >= 9007199254740992.0 {
+                return result.err("timer origin must be a whole frame count")
+              }
+              let origin_frames: i64 = cast.sat(origin)
+              timeline.timecode(frame - clip.start + origin_frames, editor.sequence_fps(doc, doc.active))
             } else { editor.filter_text_param(doc, filter, "content", "") }
             if str.len(str.view(content)) != 0 {
               let scaled_size: f64 = size * cast.float(cache.height) / 856.0
@@ -941,30 +964,65 @@ fn raster_clip_text(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
                 some(value) => value, none => { return result.err("text bold must be 0 or 1") }, } } else { 0 }
               let italic: u64 = if is_text { match whole_param(doc, filter, "italic", 1.0) {
                 some(value) => value, none => { return result.err("text italic must be 0 or 1") }, } } else { 0 }
-              let align: u64 = if is_text { match whole_param(doc, filter, "align", 2.0) {
+              let align: u64 = if is_text { match whole_param(doc, filter, "align", 4.0) {
                 some(value) => value, none => { return result.err("text alignment is out of range") }, } } else { 0 }
-              var style: typeface.TextStyle = typeface.plain_style()
+              let scale: f64 = cast.float(cache.height) / 856.0
+              var style: typeface.TitleStyle = typeface.plain_style()
+              style.shadow_distance = 2.0 * scale
               if is_text {
                 let red: f64 = filter_value(doc, clip, filter, "text", frame, "color_r", 1.0)
                 let green: f64 = filter_value(doc, clip, filter, "text", frame, "color_g", 1.0)
                 let blue: f64 = filter_value(doc, clip, filter, "text", frame, "color_b", 1.0)
+                let red2: f64 = filter_value(doc, clip, filter, "text", frame, "color2_r", 1.0)
+                let green2: f64 = filter_value(doc, clip, filter, "text", frame, "color2_g", 1.0)
+                let blue2: f64 = filter_value(doc, clip, filter, "text", frame, "color2_b", 1.0)
+                let gradient: u64 = match whole_param(doc, filter, "gradient", 1.0) {
+                  some(value) => value, none => { return result.err("text gradient must be 0 or 1") }, }
                 let outline: f64 = filter_value(doc, clip, filter, "text", frame, "outline", 0.0)
+                let outline_red: f64 = filter_value(doc, clip, filter, "text", frame, "outline_r", 0.0)
+                let outline_green: f64 = filter_value(doc, clip, filter, "text", frame, "outline_g", 0.0)
+                let outline_blue: f64 = filter_value(doc, clip, filter, "text", frame, "outline_b", 0.0)
                 let shadow: f64 = editor.filter_param(doc, filter, "shadow", 1.0)
+                let shadow_distance: f64 = filter_value(doc, clip, filter, "text", frame, "shadow_distance", 2.0)
+                let shadow_softness: f64 = filter_value(doc, clip, filter, "text", frame, "shadow_softness", 0.0)
+                let shadow_opacity: f64 = filter_value(doc, clip, filter, "text", frame, "shadow_opacity", 1.0)
                 let box: f64 = filter_value(doc, clip, filter, "text", frame, "box", 0.0)
-                if not (red >= 0.0 and red <= 1.0 and green >= 0.0 and green <= 1.0 and blue >= 0.0 and blue <= 1.0) {
+                let kerning: u64 = match whole_param_or(doc, filter, "kerning", 1.0, 1.0) {
+                  some(value) => value, none => { return result.err("text kerning must be 0 or 1") }, }
+                let ligatures: u64 = match whole_param_or(doc, filter, "ligatures", 1.0, 1.0) {
+                  some(value) => value, none => { return result.err("text ligatures must be 0 or 1") }, }
+                let tracking: f64 = filter_value(doc, clip, filter, "text", frame, "tracking", 0.0)
+                let leading: f64 = filter_value(doc, clip, filter, "text", frame, "leading", 1.0)
+                let direction: u64 = match whole_param(doc, filter, "direction", 2.0) {
+                  some(value) => value, none => { return result.err("text direction is out of range") }, }
+                let wrap: f64 = editor.filter_param(doc, filter, "wrap", 0.0)
+                if not (in_unit(red) and in_unit(green) and in_unit(blue)) {
                   return result.err("text colour channels must be between 0 and 1")
+                }
+                if not (in_unit(red2) and in_unit(green2) and in_unit(blue2)) {
+                  return result.err("text gradient colour channels must be between 0 and 1")
+                }
+                if not (in_unit(outline_red) and in_unit(outline_green) and in_unit(outline_blue)) {
+                  return result.err("text outline colour channels must be between 0 and 1")
                 }
                 if not (outline >= 0.0 and outline <= 12.0) { return result.err("text outline is out of range") }
                 if shadow != 0.0 and shadow != 1.0 { return result.err("text shadow must be 0 or 1") }
-                if not (box >= 0.0 and box <= 1.0) { return result.err("text box opacity is out of range") }
-                let r8: u8 = cast.sat(math.round(red * 255.0))
-                let g8: u8 = cast.sat(math.round(green * 255.0))
-                let b8: u8 = cast.sat(math.round(blue * 255.0))
-                style = typeface.TextStyle {colour: draw.rgb(r8, g8, b8),
-                  outline: outline * cast.float(cache.height) / 856.0, shadow: shadow == 1.0, box: box}
+                if not (shadow_distance >= 0.0 and shadow_distance <= 40.0) { return result.err("text shadow distance is out of range") }
+                if not (shadow_softness >= 0.0 and shadow_softness <= 40.0) { return result.err("text shadow softness is out of range") }
+                if not in_unit(shadow_opacity) { return result.err("text shadow opacity is out of range") }
+                if not in_unit(box) { return result.err("text box opacity is out of range") }
+                if not (tracking >= -20.0 and tracking <= 100.0) { return result.err("text tracking is out of range") }
+                if not (leading >= 0.5 and leading <= 3.0) { return result.err("text line spacing is out of range") }
+                if not in_unit(wrap) { return result.err("text wrap width is out of range") }
+                style = typeface.TitleStyle {colour: rgb_of(red, green, blue), colour2: rgb_of(red2, green2, blue2),
+                  gradient: gradient == 1, outline: outline * scale,
+                  outline_colour: rgb_of(outline_red, outline_green, outline_blue),
+                  shadow: shadow == 1.0, shadow_distance: shadow_distance * scale, shadow_softness: shadow_softness * scale,
+                  shadow_opacity: shadow_opacity, box: box, kerning: kerning == 1, ligatures: ligatures == 1,
+                  tracking: tracking * scale, leading: leading, direction: direction, align: align,
+                  wrap: wrap * cast.float(cache.width)}
               }
               let _ = try title_font(cache, scaled_size, family * 4 + bold + italic * 2)
-              let typeface_ref: ref<font.Font> = struct.borrow(cache, field=title)
               let x_value: f64 = if str.eq(str.view(kind), "timer") { 0.0 }
                 else { filter_value(doc, clip, filter, str.view(kind), frame, "x", 0.0) }
               let y_value: f64 = if str.eq(str.view(kind), "timer") { 0.0 }
@@ -972,26 +1030,17 @@ fn raster_clip_text(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
               if x_value < -1.0 or x_value > 1.0 or y_value < -1.0 or y_value > 1.0 {
                 return result.err("text position is out of range")
               }
-              var rows: array<string> = text.split(str.view(content), "\n")
-              var row: u64 = 0
-              loop {
-                if row >= array.len(rows) { break }
-                // Rows are authored in logical order; draw their visual order.
-                let shaped: string = bidi.visual(typeface_ref, str.view(array.borrow(rows, row)))
-                let line: str = str.view(shaped)
-                let _ = try typeface.covered(typeface_ref, line)
-                // Alignment anchors the row at X: centred (default), left edge or right edge.
-                let anchor: f64 = cast.float(cache.width) * (0.5 + 0.5 * x_value)
-                let x: f64 = if str.eq(str.view(kind), "timer") { 40.0 * cast.float(cache.width) / 1280.0 }
-                  else if align == 1 { anchor }
-                  else if align == 2 { anchor - font.measure(typeface_ref, line) }
-                  else { anchor - font.measure(typeface_ref, line) * 0.5 }
-                let y: f64 = if str.eq(str.view(kind), "timer") {
-                  40.0 * cast.float(cache.height) / 856.0 + cast.float(row) * scaled_size * 1.3
-                } else { cast.float(cache.height) * (0.5 + 0.5 * y_value) + cast.float(row) * scaled_size * 1.3 }
-                typeface.draw_styled(canvas, typeface_ref, x, y, line, scaled_size, style)
-                row = row + 1
-              }
+              // The timer sits at the top left; titles anchor at X by their alignment.
+              if str.eq(str.view(kind), "timer") { style.align = 1 }
+              // Rows are authored in logical order; the layout shapes them and orders them visually.
+              var laid: layout.Layout = typeface.title_layout(struct.borrow(cache, field=title), str.view(content),
+                scaled_size, style)
+              let _ = try typeface.covered(str.view(content), laid)
+              let x: f64 = if str.eq(str.view(kind), "timer") { 40.0 * cast.float(cache.width) / 1280.0 }
+                else { cast.float(cache.width) * (0.5 + 0.5 * x_value) }
+              let y: f64 = if str.eq(str.view(kind), "timer") { 40.0 * cast.float(cache.height) / 856.0 }
+                else { cast.float(cache.height) * (0.5 + 0.5 * y_value) }
+              typeface.draw_title(canvas, struct.borrow(cache, field=title), laid, x, y, scaled_size, style)
             }
           }
         }
@@ -1043,7 +1092,7 @@ fn ordered_clip_plan(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
   }
   var source: string = match source_path(doc, clip) {
     none => {return result.err("an ordered clip has no online video source")},
-    some(value) => try picture_path(doc, clip, frame, value),
+    some(value) => try picture_path(doc, clip, frame, value, struct.borrow(cache, field=stabilize)),
   }
   var source_at: i64 = source_frame(doc, clip, frame)
   var lines: array<string> = array.new()
@@ -1098,12 +1147,12 @@ fn text_clip_plan(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
   }
   var lines: array<string> = array.new()
   let source_stage: string = preclip_path(prefix, slot)
-  match try preclip_line(doc, clip, frame, str.view(source_stage), upper) {
+  match try preclip_line(doc, clip, frame, str.view(source_stage), upper, struct.borrow(cache, field=stabilize)) {
     some(line) => { array.push(lines, line) },
     none => {
       let source: string = match source_path(doc, clip) {
         none => { return result.err("a text clip has no online video source") },
-        some(value) => try picture_path(doc, clip, frame, value),
+        some(value) => try picture_path(doc, clip, frame, value, struct.borrow(cache, field=stabilize)),
       }
       var source_values: array<string> = neutral()
       put(source_values, 0, str.view(provider.wire_path(str.view(source))))
@@ -1156,7 +1205,7 @@ fn upper_side_plan(doc:ref<editor.Document>,clip:editor.Clip,frame:i64,
   var lines:array<string> = array.new()
   var source:string=match source_path(doc,clip) {
     none=>{return result.err("[GA_VIDEO_TRANSITION_SOURCE] Upper transition side is offline")},
-    some(value)=>try picture_path(doc,clip,frame,value),
+    some(value)=>try picture_path(doc,clip,frame,value, struct.borrow(cache, field=stabilize)),
   }
   var prepassed:bool=false
   match try text_clip_plan(doc,clip,frame,prefix,slot,true,cache) {
@@ -1165,7 +1214,7 @@ fn upper_side_plan(doc:ref<editor.Document>,clip:editor.Clip,frame:i64,
       append_plan(lines,prepared)
       prepassed=true},
     none=>{let raster:string=preclip_path(prefix,slot)
-      match try preclip_line(doc,clip,frame,str.view(raster),true) {
+      match try preclip_line(doc,clip,frame,str.view(raster),true, struct.borrow(cache, field=stabilize)) {
         none=>{},some(line)=>{array.push(lines,line)
           source=text.concat("FLOAT:",str.view(raster))
           prepassed=true},
@@ -1256,6 +1305,22 @@ fn clip_needs_alpha_composition(doc:ref<editor.Document>,clip:editor.Clip) -> bo
   at=at+1}
   false
 }
+// Either side of the seam needs straight-alpha composition (Blend, Size &
+// Position or Chroma key). Such a side cannot be prepared as an opaque incoming
+// picture for the single-pass transition kernel.
+pub fn transition_sides_composed(doc:ref<editor.Document>,outgoing:editor.Clip,incoming:editor.Clip)
+    -> bool effects {alloc} {
+  clip_needs_alpha_composition(doc,outgoing) or clip_needs_alpha_composition(doc,incoming)
+}
+fn base_seam_composed(doc:ref<editor.Document>,track:u64,frame:i64) -> bool effects {alloc} {
+  match picture_transition_at(doc,track,frame) {none=>false,some(id)=>{
+    match editor.transition(doc,id) {none=>false,some(transition)=>{
+      match transition_pair(doc,track,transition.center) {none=>false,some(pair)=>{
+        transition_sides_composed(doc,pair.outgoing,pair.incoming)
+      },}
+    },}
+  },}
+}
 fn upper_transition_requested(doc:ref<editor.Document>,frame:i64) -> bool effects {alloc} {
   var lower:bool=false
   var lanes:array<u64> =editor_view.lanes(doc,doc.active)
@@ -1270,6 +1335,9 @@ fn upper_transition_requested(doc:ref<editor.Document>,frame:i64) -> bool effect
         if not lower and clip_needs_alpha_composition(doc,clip) {
           match picture_transition_at(doc,track,frame) {none=>{return true},some(_)=>{},}
         }
+        // A bottom seam whose side places, keys or blends its picture uses the
+        // same per-side composition against a transparent lower picture.
+        if not lower and base_seam_composed(doc,track,frame) {return true}
         lower=true
       },}
     }
@@ -1327,7 +1395,8 @@ fn upper_transition_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
   var lines:array<string> =array.new()
   var layer:u64=0
   let transparent_first:bool=upper_lane_at(doc,first.track,frame) or
-    (clip_needs_alpha_composition(doc,first) and match picture_transition_at(doc,first.track,frame) {none=>true,some(_)=>false,})
+    (clip_needs_alpha_composition(doc,first) and match picture_transition_at(doc,first.track,frame) {none=>true,some(_)=>false,}) or
+    base_seam_composed(doc,first.track,frame)
   if transparent_first {
     var clear:array<string> =neutral()
     put(clear,107,"1")
@@ -1376,7 +1445,7 @@ fn upper_transition_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
         }
         var path:string=match source_path(doc,clip) {
           none=>{return result.err("[GA_VIDEO_TRANSITION_SOURCE] Upper clip is offline")},
-          some(value)=>try picture_path(doc,clip,frame,value),
+          some(value)=>try picture_path(doc,clip,frame,value, struct.borrow(cache, field=stabilize)),
         }
         var prepassed:bool=false
         match try text_clip_plan(doc,clip,frame,str.view(lane_prefix),0,true,cache) {
@@ -1385,7 +1454,7 @@ fn upper_transition_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
             append_plan(lines,prepared)
             prepassed=true},
           none=>{let raster:string=preclip_path(str.view(lane_prefix),0)
-            match try preclip_line(doc,clip,frame,str.view(raster),true) {
+            match try preclip_line(doc,clip,frame,str.view(raster),true, struct.borrow(cache, field=stabilize)) {
               none=>{},some(line)=>{array.push(lines,line)
                 path=text.concat("FLOAT:",str.view(raster))
                 prepassed=true},
@@ -1447,7 +1516,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
         // A final composite grade would also change the incoming clip or upper layers.
         if base_transition or array.len(visible) >= 2 {
           let raster: string = preclip_path(scratch_prefix,0)
-          match try preclip_line(doc,base,frame,str.view(raster),false) {
+          match try preclip_line(doc,base,frame,str.view(raster),false, struct.borrow(cache, field=stabilize)) {
             none=>{},some(line)=>{array.push(lines,line)
               base_override=text.concat("FLOAT:",str.view(raster))},
           }
@@ -1479,7 +1548,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
       var values: array<string> = neutral()
       let prepassed: bool = str.len(str.view(base_override)) != 0
       let source: string = if prepassed { string.copy(str.view(base_override)) } else {
-        match source_path(doc, base) { some(value) => try picture_path(doc, base, frame, value),
+        match source_path(doc, base) { some(value) => try picture_path(doc, base, frame, value, struct.borrow(cache, field=stabilize)),
           none => { return result.err("a visible base clip has no online video source") }, }
       }
       put(values, 0, str.view(provider.wire_path(str.view(source))))
@@ -1502,7 +1571,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
         append_plan(lines, prepared) },
       none => {
         let raster: string = preclip_path(scratch_prefix, 1)
-        match try preclip_line(doc, upper, frame, str.view(raster), true) {
+        match try preclip_line(doc, upper, frame, str.view(raster), true, struct.borrow(cache, field=stabilize)) {
           none => { },
           some(line) => {
             array.push(lines, line)
@@ -1532,7 +1601,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
             append_plan(lines, prepared) },
           none => {
             let raster: string = preclip_path(scratch_prefix, incoming_slot)
-            match try preclip_line(doc, incoming, frame, str.view(raster), false) {
+            match try preclip_line(doc, incoming, frame, str.view(raster), false, struct.borrow(cache, field=stabilize)) {
               none => { },
               some(line) => {
                 array.push(lines, line)
@@ -1547,7 +1616,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
           let prepassed: bool = str.len(str.view(incoming_override)) != 0
           let source: string = if prepassed {string.copy(str.view(incoming_override))}else{
             match source_path(doc,incoming) {
-              some(value)=>try picture_path(doc,incoming,frame,value),
+              some(value)=>try picture_path(doc,incoming,frame,value, struct.borrow(cache, field=stabilize)),
               none=>{return result.err("the transition's incoming source is unavailable")},
             }
           }
@@ -1566,12 +1635,14 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
   }
   if array.len(visible) <= 2 {
     array.push(lines, try frame_line_core(doc, frame, kind, out, true,
-      str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed))
+      str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed,
+      struct.borrow(cache, field=stabilize)))
     return result.ok(lines)
   }
   let first_out: string = layer_path(scratch_prefix, 0)
   array.push(lines, try frame_line_core(doc, frame, "FLOAT", str.view(first_out), false,
-    str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed))
+    str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed,
+    struct.borrow(cache, field=stabilize)))
   var layer: u64 = 2
   var previous: string = first_out
   loop {
@@ -1595,7 +1666,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
       key_index = key_index + 1
     }
     var path: string = match source_path(doc, clip) {
-      some(value) => try picture_path(doc, clip, frame, value),
+      some(value) => try picture_path(doc, clip, frame, value, struct.borrow(cache, field=stabilize)),
       none => { return result.err("a visible clip has no online video source") },
     }
     var prepassed: bool = false
@@ -1606,7 +1677,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
         prepassed = true },
       none => {
         let raster: string = preclip_path(scratch_prefix, layer)
-        match try preclip_line(doc, clip, frame, str.view(raster), true) {
+        match try preclip_line(doc, clip, frame, str.view(raster), true, struct.borrow(cache, field=stabilize)) {
           none => { },
           some(line) => {
             array.push(lines, line)
@@ -1652,9 +1723,10 @@ pub type RenderCache = struct {
   fonts: array<string>,
   title_px: u64,
   title_style: u64,
-  title: font.Font,
+  title: layout.Typeface,
   caption_px: u64,
-  caption: font.Font
+  caption: layout.Typeface,
+  stabilize: stabilize.PlanCache
 }
 
 pub fn render_cache(fonts: ref<array<string>>) -> RenderCache effects {alloc} {
@@ -1666,7 +1738,8 @@ pub fn render_cache(fonts: ref<array<string>>) -> RenderCache effects {alloc} {
     i = i + 1
   }
   RenderCache {width: 1280, height: 856, subtitle: 0, validated_luts: array.new(), fonts: paths,
-    title_px: 0, title_style: 0, title: font.new(1), caption_px: 0, caption: font.new(1)}
+    title_px: 0, title_style: 0, title: layout.typeface(font.new(1)), caption_px: 0,
+    caption: layout.typeface(font.new(1)), stabilize: stabilize.plan_cache()}
 }
 
 pub fn configure_preview(doc: ref<editor.Document>, cache: ref<RenderCache>)
@@ -1799,16 +1872,31 @@ fn title_font(cache: ref<RenderCache>, cap_height: f64, style: u64) -> result<un
   var paths: array<string> = typeface.styled_paths(struct.borrow(cache, field=fonts), style / 4,
     style % 2 == 1, (style / 2) % 2 == 1)
   let loaded: font.Font = try typeface.load(paths, px)
-  let _ = struct.replace(cache, loaded, field=title)
+  let _ = struct.replace(cache, layout.typeface(loaded), field=title)
   struct.set(cache, px, field=title_px)
   struct.set(cache, style, field=title_style)
   result.ok(())
 }
 
 fn whole_param(doc: ref<editor.Document>, filter: u64, name: str, top: f64) -> option<u64> effects {alloc} {
-  let value: f64 = editor.filter_param(doc, filter, name, 0.0)
+  whole_param_or(doc, filter, name, top, 0.0)
+}
+
+// A whole-number parameter with its own default for projects that predate it.
+fn whole_param_or(doc: ref<editor.Document>, filter: u64, name: str, top: f64, fallback: f64) -> option<u64>
+    effects {alloc} {
+  let value: f64 = editor.filter_param(doc, filter, name, fallback)
   if not math.is_finite(value) or value < 0.0 or value > top or value != math.floor(value) { return option.none() }
   option.some(cast.sat(value))
+}
+
+fn in_unit(value: f64) -> bool effects {} { value >= 0.0 and value <= 1.0 }
+
+fn rgb_of(red: f64, green: f64, blue: f64) -> draw.Color effects {} {
+  let r8: u8 = cast.sat(math.round(red * 255.0))
+  let g8: u8 = cast.sat(math.round(green * 255.0))
+  let b8: u8 = cast.sat(math.round(blue * 255.0))
+  draw.rgb(r8, g8, b8)
 }
 
 fn caption_font(cache: ref<RenderCache>, cap_height: f64) -> result<unit, string>
@@ -1816,7 +1904,7 @@ fn caption_font(cache: ref<RenderCache>, cap_height: f64) -> result<unit, string
   let px: u64 = typeface.px_for(cap_height)
   if cache.caption_px == px { return result.ok(()) }
   let loaded: font.Font = try typeface.load(struct.borrow(cache, field=fonts), px)
-  let _ = struct.replace(cache, loaded, field=caption)
+  let _ = struct.replace(cache, layout.typeface(loaded), field=caption)
   struct.set(cache, px, field=caption_px)
   result.ok(())
 }
@@ -1976,20 +2064,21 @@ fn raster_subtitle(doc: ref<editor.Document>, id: u64, prefix: str,
   var rows: array<string> = text.split(str.view(caption), "\n")
   let caption_scale: f64 = cast.float(cache.height) / 856.0
   let _ = try caption_font(cache, 44.0 * caption_scale)
-  let typeface_ref: ref<font.Font> = struct.borrow(cache, field=caption)
+  var caption_style: typeface.TitleStyle = typeface.plain_style()
+  caption_style.align = 3
   var at: u64 = 0
   loop {
     if at >= array.len(rows) { break }
     let logical: str = str.view(array.borrow(rows, at))
-    let shaped: string = bidi.visual(typeface_ref, logical)
-    let line: str = str.view(shaped)
-    let _ = try typeface.covered(typeface_ref, line)
+    var laid: layout.Layout = typeface.title_layout(struct.borrow(cache, field=caption), logical, 44.0 * caption_scale,
+      caption_style)
+    let _ = try typeface.covered(logical, laid)
     let y: f64 = (720.0 + cast.float(at) * 48.0) * caption_scale
-    // A right-to-left caption keeps the same margin from the right edge.
+    // A right-to-left caption keeps the same margin from the right edge (its start edge).
     let margin: f64 = 154.0 * cast.float(cache.width) / 1280.0
-    let x: f64 = if bidi.rtl_paragraph(logical) { cast.float(cache.width) - margin - font.measure(typeface_ref, line) }
-      else { margin }
-    typeface.draw_label(canvas, typeface_ref, x, y, line, 44.0 * caption_scale)
+    let rtl: bool = layout.line_count(laid) > 0 and layout.line_at(laid, 0).rtl
+    let x: f64 = if rtl { cast.float(cache.width) - margin } else { margin }
+    typeface.draw_label(canvas, struct.borrow(cache, field=caption), laid, x, y, 44.0 * caption_scale)
     at = at + 1
   }
   var finished: draw.Surface = draw.finish(canvas)
@@ -2089,7 +2178,9 @@ fn cleanup_flat_plan(prefix: str) -> unit effects {alloc, fs.read, fs.write} {
 // Compound pictures use a private document projection. The original sequence,
 // clip-local automation, authored filter order and source phase never change.
 type PictureBudget = struct {nodes:u64, passes:u64, pixels:u64, bytes:u64}
-type PictureBuild = struct {groups:u64}
+// `plans` holds the render cache's stabilize plan cache while a compound picture is planned
+// (moved in and back by the two entry points), so compound Stabilize reuses plans across frames.
+type PictureBuild = struct {groups:u64, plans:stabilize.PlanCache}
 type PictureRaster = struct {lines:array<string>, path:string, width:u32, height:u32}
 
 fn nested_picture_requested(doc: ref<editor.Document>) -> bool effects {} {
@@ -2232,9 +2323,12 @@ fn picture_preflight(doc:ref<editor.Document>, sequence:u64, ancestors:ref<array
       none=>{break},some(filter)=>{
         if editor.filter_enabled(doc,filter) {
           let kind:string=editor.filter_kind(doc,filter)
-          if clip.nested != 0 and kind == "stabilize" {
+          // Analyzed compound Stabilize warps the completed group picture (STABGROUP).
+          // A never-analyzed filter would need the group's frame history and stays refused.
+          if clip.nested != 0 and kind == "stabilize" and not stabilize.analyzed(doc,filter) {
             return result.err("[GA_VIDEO_NESTED_HISTORY] Compound stabilization needs group frame history")
           }
+          if clip.nested != 0 and kind == "stabilize" {operators=operators+1}
           if picture_operator(str.view(kind)) {operators=operators+1}
         }
       },
@@ -2329,6 +2423,44 @@ fn picture_used(doc:ref<editor.Document>,clip:editor.Clip,frame:i64) -> bool eff
   false
 }
 
+// Analyzed Stabilize on a compound clip: warp the completed group picture with the
+// planned per-frame matrix (lane F's cached analysis plan, child-sequence frame and rate), as
+// WARP does for a media source. The projected clip then reads the warped picture,
+// so its Stabilize filters are disabled in the private projection only.
+fn compound_stabilize(doc:ref<editor.Document>,projected:ref<editor.Document>,clip:editor.Clip,frame:i64,
+    child_frame:i64,width:u32,height:u32,group:str,prefix:str,build:ref<PictureBuild>,lines:ref<array<string>>)
+    -> result<string,string> effects {alloc,fs.write} {
+  var chosen:u64=0
+  var amount:f64=0.0
+  var at:u32=0
+  loop {match editor.filter_at(doc,clip.id,at) {none=>{break},some(filter)=>{
+    if editor.filter_enabled(doc,filter) and editor.filter_kind(doc,filter) == "stabilize" {
+      chosen=filter
+      amount=filter_value(doc,clip,filter,"stabilize",frame,"strength",stabilize.strength_default(doc,filter))
+      if not math.is_finite(amount) or amount < 0.0 or amount > 1.0 {
+        return result.err("stabilize strength must be between 0 and 1")
+      }
+      let _=editor.set_filter_enabled(projected,filter,false)
+    }
+  },}
+  at=at+1}
+  if chosen == 0 or amount == 0.0 {return result.ok(string.copy(group))}
+  let warp:stab.Matrix=try stabilize.matrix_cached(doc,chosen,child_frame,editor.sequence_fps(doc,clip.nested),amount,
+    struct.borrow(build,field=plans))
+  if stab.is_identity(warp) {return result.ok(string.copy(group))}
+  if build.groups >= 4096 {return result.err("[GA_VIDEO_NESTED_CAPACITY] Compound raster node budget exceeded")}
+  let output:string=text.concat(str.view(picture_prefix(prefix,build.groups)),".group.rgba")
+  struct.set(build,build.groups+1,field=groups)
+  match files.write_text(text.concat(prefix,".nested-count"),string.from_int(build.groups)) {
+    err(_)=>{return result.err("[GA_VIDEO_NESTED_SCRATCH] Cannot record compound raster ownership")},ok(_)=>{},
+  }
+  // The child plan ends on the child canvas, which is the size STABGROUP warps.
+  var fields:array<string> = ["STABGROUP",stabilize.matrix_text(warp),
+    provider.wire_path(str.view(picture_token("FLOATDIM",width,height,group))),provider.wire_path(str.view(output))]
+  array.push(lines,text.join(fields," "))
+  result.ok(output)
+}
+
 fn picture_sequence_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,
     width:u32,height:u32,prefix:str,build:ref<PictureBuild>,fonts:ref<array<string>>)
     -> result<PictureRaster,string> effects {alloc,fs.meta,fs.read,fs.write} {
@@ -2365,7 +2497,9 @@ fn picture_sequence_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,
       array.push(lines,string.copy(str.view(array.borrow(struct.borrow(child,field=lines),line_at))))
       line_at=line_at+1
     }
-    let source:string=picture_token("FLOATDIM",child.width,child.height,str.view(child.path))
+    let stabilized:string=try compound_stabilize(doc,projected,clip,frame,child_frame,child.width,child.height,
+      str.view(child.path),prefix,build,lines)
+    let source:string=picture_token("FLOATDIM",child.width,child.height,str.view(stabilized))
     let source_id:u64=editor.add_source(projected,str.view(source),"compound raster",1,editor.sequence_fps(doc,clip.owner))
     let _=editor.describe_source(projected,source_id,child.width,child.height,true,false,0,0)
     var replacement:editor.Clip=clip
@@ -2421,9 +2555,48 @@ pub fn frame_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
   var ancestors:array<u64> = array.new()
   try picture_preflight(doc,doc.active,ancestors,budget,str.len(scratch_prefix),frame,true)
   cleanup_plan(scratch_prefix)
-  var build:PictureBuild=PictureBuild {groups:0}
-  var raster:PictureRaster=match picture_sequence_plan(doc,doc.active,frame,
-      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts)) {
+  var build:PictureBuild=PictureBuild {groups:0,
+    plans:struct.replace(cache,stabilize.plan_cache(),field=stabilize)}
+  let planned:result<PictureRaster,string>=picture_sequence_plan(doc,doc.active,frame,
+      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts))
+  let _=struct.replace(cache,struct.replace(build,stabilize.plan_cache(),field=plans),field=stabilize)
+  var raster:PictureRaster=match planned {
+    err(problem)=>{cleanup_plan(scratch_prefix)
+      return result.err(problem)},ok(value)=>value,
+  }
+  var lines:array<string> = struct.replace(raster,array.new(),field=lines)
+  array.push(lines,picture_canvas(cache.width,cache.height,0))
+  var values:array<string> = neutral()
+  let source:string=picture_token("OPAQUE",raster.width,raster.height,str.view(raster.path))
+  put(values,0,str.view(provider.wire_path(str.view(source))))
+  array.push(lines,wire_line(values,kind,out))
+  if not picture_lines_valid(lines) {
+    cleanup_plan(scratch_prefix)
+    return result.err("[GA_VIDEO_NESTED_CAPACITY] Compound picture wire budget exceeded")
+  }
+  result.ok(lines)
+}
+
+// One completed child-sequence picture (the compound group picture of `sequence` at its frame `frame`, at the
+// cache canvas size) presented through `kind` (PREVIEW at the analysis size) to `out`. Stabilize analysis of a
+// compound clip reads these frames; the group raster is the same one compound rendering produces.
+pub fn group_picture_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,kind:str,out:str,
+    scratch_prefix:str,cache:ref<RenderCache>)
+    -> result<array<string>,string> effects {alloc,fs.meta,fs.read,fs.write} {
+  if str.len(scratch_prefix) == 0 or str.len(scratch_prefix) > 4096 or frame < 0 or
+     (kind != "PREVIEW" and kind != "FLOAT") {
+    return result.err("[GA_VIDEO_NESTED_PROTOCOL] Invalid compound picture request")
+  }
+  var budget:PictureBudget=PictureBudget {nodes:0,passes:0,pixels:0,bytes:0}
+  var ancestors:array<u64> = array.new()
+  try picture_preflight(doc,sequence,ancestors,budget,str.len(scratch_prefix),frame,true)
+  cleanup_plan(scratch_prefix)
+  var build:PictureBuild=PictureBuild {groups:0,
+    plans:struct.replace(cache,stabilize.plan_cache(),field=stabilize)}
+  let planned:result<PictureRaster,string>=picture_sequence_plan(doc,sequence,frame,
+      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts))
+  let _=struct.replace(cache,struct.replace(build,stabilize.plan_cache(),field=plans),field=stabilize)
+  var raster:PictureRaster=match planned {
     err(problem)=>{cleanup_plan(scratch_prefix)
       return result.err(problem)},ok(value)=>value,
   }

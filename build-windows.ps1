@@ -226,10 +226,12 @@ if ($RunTests) { $sources += ,@('ui-size', 'tests/ui_size.ai') }
 if ($RunTests) { $sources += ,@('audio-track-plan', 'tests/audio_track_plan.ai') }
 if ($RunTests) { $sources += ,@('audio-track-pan', 'tests/audio_track_pan.ai') }
 if ($RunTests) { $sources += ,@('snap-controls', 'tests/snap_controls.ai') }
-if ($RunTests) { $sources += ,@('bidi-layout', 'tests/bidi_layout.ai') }
+if ($RunTests) { $sources += ,@('title-layout', 'tests/title_layout.ai') }
 if ($RunTests) { $sources += ,@('long-project-cycles', 'tests/long_project_cycles.ai') }
 if ($RunTests) { $sources += ,@('transition-controls', 'tests/transition_controls.ai') }
 if ($RunTests) { $sources += ,@('transition-controls-media', 'tests/transition_controls_media.ai') }
+if ($RunTests) { $sources += ,@('effect-wire', 'tests/effect_wire.ai') }
+if ($RunTests) { $sources += ,@('timer-split', 'tests/timer_split.ai') }
 if ($RunTests) { $sources += ,@('filter-transactions', 'tests/filter_transactions.ai') }
 if ($RunTests) { $sources += ,@('channel-deadlines', 'tests/channel_deadlines.ai') }
 if ($RunTests) { $sources += ,@('channel-read-first', 'tests/channel_read_first.ai') }
@@ -308,10 +310,11 @@ if ($RunTests) { $targets += @('genesis-keyframe-controls') }
 if ($RunTests) { $targets += @('genesis-track-automation', 'genesis-track-automation-ui', 'genesis-ui-size') }
 if ($RunTests) { $targets += @('genesis-audio-track-plan', 'genesis-audio-track-pan') }
 if ($RunTests) { $targets += @('genesis-snap-controls') }
-if ($RunTests) { $targets += @('genesis-bidi-layout') }
+if ($RunTests) { $targets += @('genesis-title-layout') }
 if ($RunTests) { $targets += @('genesis-long-project-cycles') }
 if ($RunTests) { $targets += @('genesis-transition-controls') }
 if ($RunTests) { $targets += @('genesis-transition-controls-media') }
+if ($RunTests) { $targets += @('genesis-effect-wire', 'genesis-timer-split') }
 if ($RunTests) { $targets += @('genesis-filter-transactions') }
 & $cmake --build $build --config Release --target @targets -- /m
 if ($LASTEXITCODE -ne 0) { throw 'Native Windows build failed.' }
