@@ -927,7 +927,7 @@ fn keep_record(state:ref<Provider>,child:ref<Child>,width:u32,height:u32,sequenc
           if str.starts_with(line,"DONE") {
             var fields:array<string> =["DONE","TCPKEEP",string.from_int(token),string.from_int(sequence),string.from_int(width),string.from_int(height),string.from_int(wanted)]
             if not str.eq(line,text.join(fields," ")) {return result.err("[GA_PROGRAM_HEADER] Persistent text completion mismatch")}
-            match net.tcp_recv_now(array.borrow(struct.borrow(state,field=picture_socket),0),1) {
+            match net.tcp_recv_until(array.borrow(struct.borrow(state,field=picture_socket),0),1,0) {
               ok(extra)=>{if view.len(extra)!=0 {return result.err("[GA_PROGRAM_SIZE] Persistent picture has undeclared trailing data")}
                 return result.err("[GA_PROGRAM_PIPE] Persistent picture socket closed at completion")},
               err(error)=>{if error.code!=3 {return result.err("[GA_PROGRAM_PIPE] Persistent picture completion read failed")}},

@@ -401,7 +401,7 @@ def main():
     if not airc.exists():
         print(f"BLOCKED: no AIR compiler at {airc}", file=sys.stderr)
         return 1
-    if not (stdlib / "editor.ai").exists():
+    if not (stdlib / "editor.ai").exists() and not (stdlib / "ui" / "editor.ai").exists():
         print(f"BLOCKED: {stdlib} has no std.editor", file=sys.stderr)
         return 1
 

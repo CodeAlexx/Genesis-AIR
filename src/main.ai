@@ -1720,6 +1720,8 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
               repaint_all = true
               dirty = true
             },
+            KeyUp(_) => {},
+            Button(_) => {},
           }
         },
       }

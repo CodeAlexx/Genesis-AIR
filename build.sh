@@ -23,7 +23,8 @@ if [ ! -x "$AIRC" ]; then
   echo "  set AIRC=/path/to/airc, or build one in $AIR_TOOLCHAIN" >&2
   exit 1
 fi
-if [ ! -f "$AIR_STDLIB/editor.ai" ]; then
+# std.editor lives at stdlib/ui/editor.ai since AIR's 2026-11-26 std layout (std.editor still resolves).
+if [ ! -f "$AIR_STDLIB/editor.ai" ] && [ ! -f "$AIR_STDLIB/ui/editor.ai" ]; then
   echo "genesis-air: $AIR_STDLIB has no std.editor" >&2
   echo "  Genesis AIR needs the AIR portable NLE toolkit ($AIR_SDK_COMMIT)" >&2
   exit 1
