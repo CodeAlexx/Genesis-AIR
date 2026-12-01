@@ -325,7 +325,7 @@ pub fn menu_popup(frame: layout.Frame, state: ref<app.App>) -> array<Control> ef
     top = menu_item(out, state, left, top, act_render(), 4, "Export HDR HEVC 10-bit...", false)
     top = menu_item(out, state, left, top, act_render(), 5, "Export HDR 16-bit lossless master...", false)
     top = menu_item(out, state, left, top, act_quit(), 0, "Quit Genesis AIR", false)
-    return out
+    return fit_menu(out, state)
   }
   if which == menu_edit() {
     top = menu_item(out, state, left, top, act_undo(), 0, "Undo", false)
@@ -336,7 +336,7 @@ pub fn menu_popup(frame: layout.Frame, state: ref<app.App>) -> array<Control> ef
     top = menu_item(out, state, left, top, act_split(), 0, "Split at playhead", false)
     top = menu_item(out, state, left, top, act_lift(), 0, "Lift selected clip", false)
     top = menu_item(out, state, left, top, act_ripple(), 0, "Ripple delete", false)
-    return out
+    return fit_menu(out, state)
   }
   if which == menu_view() {
     top = menu_item(out, state, left, top, act_fullscreen(), 0, "Fullscreen program (F11)", state.fullscreen != 0)
@@ -361,7 +361,7 @@ pub fn menu_popup(frame: layout.Frame, state: ref<app.App>) -> array<Control> ef
       palette = palette + 1
     }
     top = menu_item(out, state, left, top, act_theme(), themes.count(), "Light", app.light(state))
-    return out
+    return fit_menu(out, state)
   }
   if which == menu_project() {
     top = menu_item(out, state, left, top, act_sequence_preset(), 0, "1080p / 30", false)
@@ -380,12 +380,37 @@ pub fn menu_popup(frame: layout.Frame, state: ref<app.App>) -> array<Control> ef
     top = menu_item(out, state, left, top, act_transition(), 0, "Add transition", false)
     top = menu_item(out, state, left, top, act_group(), 0, "Group selection", false)
     top = menu_item(out, state, left, top, act_razor_all(), 0, "Razor all tracks", false)
-    return out
+    return fit_menu(out, state)
   }
   top = menu_item(out, state, left, top, act_about(), 0, "About Genesis AIR", false)
   top = menu_item(out, state, left, top, act_diagnostics(), 0, "Show error details", false)
   let _ = menu_item(out, state, left, top, act_record_timing(), 0,
     "Record playback timing", state.window_timing_requested)
+  fit_menu(out, state)
+}
+
+// One menu is as wide as its widest label (at least the 238-unit default), measured with the
+// same typography and size the painter uses, so no item's text runs past its box on any host font.
+fn fit_menu(items: array<Control> own, state: ref<app.App>) -> array<Control> effects {alloc} {
+  var out: array<Control> = items
+  var widest: f64 = 238.0
+  var index: u64 = 0
+  loop {
+    if index >= array.len(out) { break }
+    let entry: ref<Control> = array.borrow(out, index)
+    let wide: f64 = ui_text.width(struct.borrow(state, field=typography),
+      str.view(struct.borrow(entry, field=label)), struct.get(entry, field=size)) + bar_pad() * 2.0
+    if wide > widest { widest = wide }
+    index = index + 1
+  }
+  index = 0
+  loop {
+    if index >= array.len(out) { break }
+    let entry: ref<Control> = array.borrow(out, index)
+    let box: layout.Rect = struct.get(entry, field=area)
+    struct.set(entry, layout.rect(box.left, box.top, box.left + widest, box.bottom), field=area)
+    index = index + 1
+  }
   out
 }
 
