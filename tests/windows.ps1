@@ -302,6 +302,10 @@ try {
     & python (Join-Path $PSScriptRoot 'stabgroup_protocol.py') --worker $worker `
       --report (Join-Path $reports 'stabgroup-protocol.json')
     if ($LASTEXITCODE -ne 0) { throw 'Compound Stabilize warp protocol acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'compound_stabilize.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --client (Join-Path $Bin 'genesis-effect-wire.exe') --work (Join-Path $reports 'compound-stabilize-work') `
+      --report (Join-Path $reports 'compound-stabilize.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Compound Stabilize acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'transition_clips.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Per-clip transition preview/master acceptance failed.' }
     & python (Join-Path $PSScriptRoot 'audio_export_length.py') --worker $worker

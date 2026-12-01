@@ -747,6 +747,11 @@ def main():
                         "--report", Path(temporary) / "stabgroup-protocol.json"], env)
             assert done.returncode == 0, done.stdout + done.stderr
             print("  compound Stabilize warp protocol: file and snapshot forms, refusals and recovery")
+            done = run([sys.executable, HERE / "compound_stabilize.py", "--binary", binary.resolve(),
+                        "--worker", worker.resolve(), "--client", client, "--work", Path(temporary) / "compound-stabilize",
+                        "--report", Path(temporary) / "compound-stabilize.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  compound Stabilize: analyzed group warp exact, jitter reduced, never-analyzed refused")
 
     print("genesis-air: tests complete")
     return 1 if args.media and real_blocked else 0

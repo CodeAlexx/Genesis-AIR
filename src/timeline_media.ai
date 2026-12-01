@@ -24,6 +24,7 @@ import "track_keys.ai" as track_keys
 import "picture_memory.ai" as picture_memory
 import "audio_endpoint.ai" as endpoint
 import "stabilize.ai" as stabilize
+import std.media.stabilize as stab
 
 type SourceInfo = struct {path: string, frames: i64, fps: f64, audio: bool, online: bool}
 
@@ -2125,7 +2126,9 @@ fn cleanup_flat_plan(prefix: str) -> unit effects {alloc, fs.read, fs.write} {
 // Compound pictures use a private document projection. The original sequence,
 // clip-local automation, authored filter order and source phase never change.
 type PictureBudget = struct {nodes:u64, passes:u64, pixels:u64, bytes:u64}
-type PictureBuild = struct {groups:u64}
+// `plans` holds the render cache's stabilize plan cache while a compound picture is planned
+// (moved in and back by the two entry points), so compound Stabilize reuses plans across frames.
+type PictureBuild = struct {groups:u64, plans:stabilize.PlanCache}
 type PictureRaster = struct {lines:array<string>, path:string, width:u32, height:u32}
 
 fn nested_picture_requested(doc: ref<editor.Document>) -> bool effects {} {
@@ -2268,9 +2271,12 @@ fn picture_preflight(doc:ref<editor.Document>, sequence:u64, ancestors:ref<array
       none=>{break},some(filter)=>{
         if editor.filter_enabled(doc,filter) {
           let kind:string=editor.filter_kind(doc,filter)
-          if clip.nested != 0 and kind == "stabilize" {
+          // Analyzed compound Stabilize warps the completed group picture (STABGROUP).
+          // A never-analyzed filter would need the group's frame history and stays refused.
+          if clip.nested != 0 and kind == "stabilize" and not stabilize.analyzed(doc,filter) {
             return result.err("[GA_VIDEO_NESTED_HISTORY] Compound stabilization needs group frame history")
           }
+          if clip.nested != 0 and kind == "stabilize" {operators=operators+1}
           if picture_operator(str.view(kind)) {operators=operators+1}
         }
       },
@@ -2365,6 +2371,44 @@ fn picture_used(doc:ref<editor.Document>,clip:editor.Clip,frame:i64) -> bool eff
   false
 }
 
+// Analyzed Stabilize on a compound clip: warp the completed group picture with the
+// planned per-frame matrix (lane F's cached analysis plan, child-sequence frame and rate), as
+// WARP does for a media source. The projected clip then reads the warped picture,
+// so its Stabilize filters are disabled in the private projection only.
+fn compound_stabilize(doc:ref<editor.Document>,projected:ref<editor.Document>,clip:editor.Clip,frame:i64,
+    child_frame:i64,width:u32,height:u32,group:str,prefix:str,build:ref<PictureBuild>,lines:ref<array<string>>)
+    -> result<string,string> effects {alloc,fs.write} {
+  var chosen:u64=0
+  var amount:f64=0.0
+  var at:u32=0
+  loop {match editor.filter_at(doc,clip.id,at) {none=>{break},some(filter)=>{
+    if editor.filter_enabled(doc,filter) and editor.filter_kind(doc,filter) == "stabilize" {
+      chosen=filter
+      amount=filter_value(doc,clip,filter,"stabilize",frame,"strength",stabilize.strength_default(doc,filter))
+      if not math.is_finite(amount) or amount < 0.0 or amount > 1.0 {
+        return result.err("stabilize strength must be between 0 and 1")
+      }
+      let _=editor.set_filter_enabled(projected,filter,false)
+    }
+  },}
+  at=at+1}
+  if chosen == 0 or amount == 0.0 {return result.ok(string.copy(group))}
+  let warp:stab.Matrix=try stabilize.matrix_cached(doc,chosen,child_frame,editor.sequence_fps(doc,clip.nested),amount,
+    struct.borrow(build,field=plans))
+  if stab.is_identity(warp) {return result.ok(string.copy(group))}
+  if build.groups >= 4096 {return result.err("[GA_VIDEO_NESTED_CAPACITY] Compound raster node budget exceeded")}
+  let output:string=text.concat(str.view(picture_prefix(prefix,build.groups)),".group.rgba")
+  struct.set(build,build.groups+1,field=groups)
+  match files.write_text(text.concat(prefix,".nested-count"),string.from_int(build.groups)) {
+    err(_)=>{return result.err("[GA_VIDEO_NESTED_SCRATCH] Cannot record compound raster ownership")},ok(_)=>{},
+  }
+  // The child plan ends on the child canvas, which is the size STABGROUP warps.
+  var fields:array<string> = ["STABGROUP",stabilize.matrix_text(warp),
+    provider.wire_path(str.view(picture_token("FLOATDIM",width,height,group))),provider.wire_path(str.view(output))]
+  array.push(lines,text.join(fields," "))
+  result.ok(output)
+}
+
 fn picture_sequence_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,
     width:u32,height:u32,prefix:str,build:ref<PictureBuild>,fonts:ref<array<string>>)
     -> result<PictureRaster,string> effects {alloc,fs.meta,fs.read,fs.write} {
@@ -2401,7 +2445,9 @@ fn picture_sequence_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,
       array.push(lines,string.copy(str.view(array.borrow(struct.borrow(child,field=lines),line_at))))
       line_at=line_at+1
     }
-    let source:string=picture_token("FLOATDIM",child.width,child.height,str.view(child.path))
+    let stabilized:string=try compound_stabilize(doc,projected,clip,frame,child_frame,child.width,child.height,
+      str.view(child.path),prefix,build,lines)
+    let source:string=picture_token("FLOATDIM",child.width,child.height,str.view(stabilized))
     let source_id:u64=editor.add_source(projected,str.view(source),"compound raster",1,editor.sequence_fps(doc,clip.owner))
     let _=editor.describe_source(projected,source_id,child.width,child.height,true,false,0,0)
     var replacement:editor.Clip=clip
@@ -2457,9 +2503,12 @@ pub fn frame_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
   var ancestors:array<u64> = array.new()
   try picture_preflight(doc,doc.active,ancestors,budget,str.len(scratch_prefix),frame,true)
   cleanup_plan(scratch_prefix)
-  var build:PictureBuild=PictureBuild {groups:0}
-  var raster:PictureRaster=match picture_sequence_plan(doc,doc.active,frame,
-      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts)) {
+  var build:PictureBuild=PictureBuild {groups:0,
+    plans:struct.replace(cache,stabilize.plan_cache(),field=stabilize)}
+  let planned:result<PictureRaster,string>=picture_sequence_plan(doc,doc.active,frame,
+      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts))
+  let _=struct.replace(cache,struct.replace(build,stabilize.plan_cache(),field=plans),field=stabilize)
+  var raster:PictureRaster=match planned {
     err(problem)=>{cleanup_plan(scratch_prefix)
       return result.err(problem)},ok(value)=>value,
   }
@@ -2490,9 +2539,12 @@ pub fn group_picture_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,kind:s
   var ancestors:array<u64> = array.new()
   try picture_preflight(doc,sequence,ancestors,budget,str.len(scratch_prefix),frame,true)
   cleanup_plan(scratch_prefix)
-  var build:PictureBuild=PictureBuild {groups:0}
-  var raster:PictureRaster=match picture_sequence_plan(doc,sequence,frame,
-      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts)) {
+  var build:PictureBuild=PictureBuild {groups:0,
+    plans:struct.replace(cache,stabilize.plan_cache(),field=stabilize)}
+  let planned:result<PictureRaster,string>=picture_sequence_plan(doc,sequence,frame,
+      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts))
+  let _=struct.replace(cache,struct.replace(build,stabilize.plan_cache(),field=plans),field=stabilize)
+  var raster:PictureRaster=match planned {
     err(problem)=>{cleanup_plan(scratch_prefix)
       return result.err(problem)},ok(value)=>value,
   }
