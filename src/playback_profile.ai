@@ -72,7 +72,7 @@ pub fn run(state: ref<app.App>, report: str, seconds: u64, legacy: bool, sleep_p
   audio.reset(sound_root)
   var preview_link: link.Link = match link.open_pixels() {ok(value)=>value,err(_)=>{return 1},}
   var audio_link: link.Link = match link.open() {ok(value)=>value,err(_)=>{return 1},}
-  var library: CAbiLibrary = match device.open() {ok(value)=>value,err(problem)=>{io.write(problem)
+  var library: device.Device = match device.open() {ok(value)=>value,err(problem)=>{io.write(problem)
     return 1},}
   var configured: preview.Config = preview.config(state,root,link.ticket(preview_link))
   struct.set(configured,true,field=pixel_stream)

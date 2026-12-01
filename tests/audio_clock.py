@@ -4,6 +4,10 @@ No window is opened and the PCM is silent. This checks device timing, not the
 end-to-end picture presentation or the physical speaker's latency.
 """
 import argparse
+import atexit
+import contextlib
+import os
+from audio_sink_guard import child_env, playback_sink
 import ctypes
 import hashlib
 import json
@@ -19,16 +23,37 @@ def main():
     parser.add_argument("--library", type=pathlib.Path, required=True)
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--report", type=pathlib.Path)
+    parser.add_argument("--private-sink", action="store_true", help="Linux: play into a new private null sink")
     args = parser.parse_args()
+    # The device plays (silence) in this process: Linux refuses unless it is a private null sink.
+    sink_stack = contextlib.ExitStack()
+    sink = sink_stack.enter_context(playback_sink(args.private_sink))
+    atexit.register(sink_stack.close)
+    if sink is not None:
+        for name in [k for k in os.environ if k.startswith("DBUS_") or k == "WAYLAND_DISPLAY"]:
+            del os.environ[name]
+        os.environ.update(child_env({}, sink))
     assert 5 <= args.seconds <= 600, "measurement duration must be 5..600 seconds"
     library = args.library.resolve()
     driver = ctypes.CDLL(str(library))
-    request = driver.air_genesis_audio
-    request.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    request.restype = ctypes.c_char_p
+    exports = {}
+    for name in ("clock", "stop", "queue_wav", "levels", "start"):
+        function = getattr(driver, "air_pcm_output_" + name)
+        function.restype = ctypes.c_char_p
+        exports[name] = function
+    exports["queue_wav"].argtypes = [ctypes.c_char_p]
+    exports["start"].argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p]
+    # AIR std.media.pcm_output provider (toolkits/pcm-output): the former operation names map
+    # onto its exports; the system default device unless AIR_PCM_OUTPUT_DEVICE names one.
+    def request(operation, path=b""):
+        if operation == b"start":
+            return exports["start"](48000, 2, b"", b"Genesis AIR clock test")
+        if operation == b"queue":
+            return exports["queue_wav"](path)
+        return exports[operation.decode()]()
     def ask(operation, path=""):
         reply = request(operation.encode(), str(path).encode("utf-8")).decode("utf-8")
-        assert not reply.startswith("[GA_"), reply
+        assert not reply.startswith("[AIR_PCM_"), reply
         return reply
     def position():
         started = time.perf_counter()
@@ -118,7 +143,7 @@ def main():
                 assert time.perf_counter() < end
                 time.sleep(0.008)
             ask("stop")
-            assert request(b"clock", b"").decode().startswith("[GA_AUDIO_CLOSED]")
+            assert request(b"clock", b"").decode().startswith("[AIR_PCM_CLOSED]")
             ask("start")
             assert position()[1:] == (0, 0), "new transport retained old sample epochs"
             ask("stop")

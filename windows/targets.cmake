@@ -1,7 +1,7 @@
 if(NOT GENESIS_GENERATED_DIR)
   set(GENESIS_GENERATED_DIR "${GENESIS_ROOT}/build-windows/generated")
 endif()
-foreach(name IN ITEMS headless controls native audio-device audio-playback audio-cancel preview-async preview-stream preview-input inspector live-paint project-safety picture-queue keyed-video window-cache editor-trim trim-history recovery-ownership media-session spatial-canvas fade-controls audio-fade-keys audio-nested audio-nested-cancel nested-audio-controls nested-picture-plan picture-memory clip-clipboard clip-clipboard-media editing-safety picture-clock preview-batch preview-fifo audio-plan-preflight linked-media audio-context audio-context-retime audio-tail-context audio-tail-history audio-edit-context audio-nested-edit-context keyframe-controls track-automation track-automation-ui audio-track-plan audio-track-pan ui-size snap-controls title-layout long-project-cycles transition-controls transition-controls-media effect-wire timer-split filter-transactions standalone-endpoint-controller standalone-endpoint-preview standalone-endpoint-media standalone-endpoint-actor standalone-endpoint-cancel standalone-endpoint-timing endpoint-park source-scrub program-picture-persistent program-picture-protocol program-picture-control program-picture-epoch program-picture-profile waveform-visual waveform-visual-media)
+foreach(name IN ITEMS headless controls native audio-device audio-playback audio-cancel preview-async preview-stream preview-input inspector live-paint project-safety picture-queue keyed-video window-cache editor-trim trim-history recovery-ownership media-session spatial-canvas fade-controls audio-fade-keys audio-nested audio-nested-cancel nested-audio-controls nested-picture-plan picture-memory clip-clipboard clip-clipboard-media editing-safety picture-clock preview-batch preview-fifo audio-plan-preflight linked-media audio-context audio-context-retime audio-tail-context audio-tail-history audio-edit-context audio-nested-edit-context keyframe-controls track-automation track-automation-ui audio-track-plan audio-track-pan automation-pulls ui-size snap-controls title-layout long-project-cycles transition-controls transition-controls-media effect-wire timer-split filter-transactions standalone-endpoint-controller standalone-endpoint-preview standalone-endpoint-media standalone-endpoint-actor standalone-endpoint-cancel standalone-endpoint-timing endpoint-park source-scrub program-picture-persistent program-picture-protocol program-picture-control program-picture-epoch program-picture-profile waveform-visual waveform-visual-media)
   add_executable(genesis-${name} "${GENESIS_GENERATED_DIR}/${name}.c")
   target_include_directories(genesis-${name} PRIVATE "${CMAKE_SOURCE_DIR}/runtime")
   target_link_libraries(genesis-${name} PRIVATE air_rt)
@@ -97,6 +97,8 @@ target_include_directories(genesis-ui-pixels PRIVATE "${CMAKE_SOURCE_DIR}/runtim
 set_target_properties(genesis-ui-pixels PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 add_executable(genesis-audio-clock "${GENESIS_ROOT}/tests/audio_clock.cpp")
+target_compile_definitions(genesis-audio-clock PRIVATE
+  GENESIS_PCM_OUTPUT_SOURCE="${CMAKE_SOURCE_DIR}/toolkits/pcm-output/native/air_pcm_output_win32.cpp")
 target_compile_features(genesis-audio-clock PRIVATE cxx_std_17)
 target_link_libraries(genesis-audio-clock PRIVATE winmm)
 set_target_properties(genesis-audio-clock PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

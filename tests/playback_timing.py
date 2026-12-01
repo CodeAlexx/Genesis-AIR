@@ -20,6 +20,8 @@ FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
 from media_session import session_env, session_root
+from audio_sink_guard import child_env, playback_sink
+import contextlib
 
 def run(argv, env=None, timeout=120):
     done = subprocess.run(list(map(str, argv)), env=env, capture_output=True, text=True,
@@ -40,12 +42,13 @@ def fixture_color(frame):
     return tuple(32+((frame//divisor) % 24)*8 for divisor in (1, 24, 24**2))
 
 
-def measure(binary, worker, project, root, seconds, legacy, identity, sleep_poll=False):
+def measure(binary, worker, project, root, seconds, legacy, identity, sleep_poll=False, sink=None):
     label = ("legacy" if legacy else "prepared") + ("-poll" if sleep_poll else "")
     report = root / f"{label}.tsv"
     env = dict(os.environ, GENESIS_GCOMPOSE=str(worker), GENESIS_SCRATCH=str(root / label))
     env.pop("GENESIS_FAKE_PROVIDER", None)
     env, session_report = session_env(env, root)
+    env = child_env(env, sink)
     run([binary, "profile-playback", report, project, seconds] + (["--legacy"] if legacy else []) + (["--poll"] if sleep_poll else []),
         env, seconds+90)
     with report.open(encoding="utf-8", newline="") as file:
@@ -181,6 +184,7 @@ def main():
     parser.add_argument("--compare", action="store_true")
     parser.add_argument("--pairs", type=int, default=1)
     parser.add_argument("--poll", action="store_true", help="reproduce the earlier sleep/poll diagnostic")
+    parser.add_argument("--private-sink", action="store_true", help="Linux: play into a new private null sink")
     args = parser.parse_args()
     assert 1 <= args.pairs <= 5
     assert 2 <= args.seconds <= 3600, "measurement duration must be 2..3600 seconds"
@@ -191,7 +195,10 @@ def main():
     evidence = report.parent / (report.stem + "-raw")
     evidence.mkdir(exist_ok=True)
     results = []
-    with tempfile.TemporaryDirectory(prefix="genesis-playback-") as temporary:
+    stack = contextlib.ExitStack()
+    # Linux: refuse to start unless the device is a private null sink (never the speakers).
+    sink = stack.enter_context(playback_sink(args.private_sink))
+    with stack, tempfile.TemporaryDirectory(prefix="genesis-playback-") as temporary:
         project = args.project.resolve() if args.project else fixture(binary, worker, Path(temporary), args.seconds)
         for n in range(args.pairs):
             modes = [True, False] if args.compare else [False]
@@ -201,7 +208,7 @@ def main():
                 root = evidence / f"pair-{n}"
                 root.mkdir(exist_ok=True)
                 try:
-                    result = measure(binary, worker, project, root, args.seconds, legacy, not args.project, args.poll)
+                    result = measure(binary, worker, project, root, args.seconds, legacy, not args.project, args.poll, sink)
                 except Exception as error:
                     # Raw evidence already lives outside the temporary fixture.
                     # Collect the small coded failure markers before media cleanup.

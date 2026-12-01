@@ -147,7 +147,7 @@ try {
   Write-Host $nativeU16Result.TrimEnd()
   Set-Content -LiteralPath (Join-Path $reports 'native-u16-upload-windows.log') -Value $nativeU16Result
   if (-not $BackgroundOnly) {
-    & python (Join-Path $PSScriptRoot 'audio_clock.py') --library (Join-Path $Bin 'genesis-native-audio.dll') `
+    & python (Join-Path $PSScriptRoot 'audio_clock.py') --library (Join-Path $Bin 'air-pcm-output.dll') `
       --report (Join-Path $reports 'native-audio-clock.json')
     if ($LASTEXITCODE -ne 0) { throw 'Native audio device clock continuity failed.' }
   } else { Write-Host 'Background gate: hardware audio clock check deferred.' }
@@ -347,6 +347,16 @@ try {
     & python (Join-Path $PSScriptRoot 'audio_track_project.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') --worker $worker `
       --park-client (Join-Path $Bin 'genesis-endpoint-park.exe') --report (Join-Path $reports 'audio-track-project.json')
     if ($LASTEXITCODE -ne 0) { throw 'Saved-project track gain audition/export and endpoint park acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'audio_automation_equality.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --client (Join-Path $Bin 'genesis-automation-pulls.exe') --worker $worker `
+      --report (Join-Path $reports 'audio-automation-equality.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Automation playback/scrub/export PCM equality failed.' }
+    & python (Join-Path $PSScriptRoot 'audio_range_export.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') --worker $worker `
+      --report (Join-Path $reports 'audio-range-export.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Marked export range preparation PCM equality failed.' }
+    & python (Join-Path $PSScriptRoot 'audio_echo_tails.py') --worker $worker --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --report (Join-Path $reports 'audio-echo-tails.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Stacked echo tails beyond five seconds failed.' }
     & python (Join-Path $PSScriptRoot 'audio_nested.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') `
       --client (Join-Path $Bin 'genesis-audio-nested.exe') --worker $worker `
       --report (Join-Path $reports 'audio-nested.json')

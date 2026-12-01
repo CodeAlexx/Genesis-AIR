@@ -3302,6 +3302,46 @@ fn audio_tail_owner(doc:ref<editor.Document>,clip:editor.Clip)->bool effects {al
   context.offset+clip.length == context.length
 }
 
+// Frames a retained Delay/Reverb tail may add after the clip body. FFmpeg aecho emits exactly
+// its longest delay after its input ends, stage after stage, so a clip's tail is the sum over
+// its echo stages of the longest delay (the worker derives the same bound from the chain). The
+// bound is never below the original five seconds and at most sixty; tails stream in five-second
+// blocks, so memory stays one block per clip at any bound.
+pub fn audio_tail_frames(doc:ref<editor.Document>,clip:editor.Clip)->result<i64,string> effects {alloc} {
+  var total:f64=0.0
+  var at:u32=0
+  loop {match editor.filter_at(doc,clip.id,at) {none=>{break},some(filter)=>{
+    if editor.filter_enabled(doc,filter) {
+      match audio_filter_stage(doc,filter) {none=>{},some(stage)=>{
+        var stages:array<string> =text.split(str.view(stage),",")
+        var s:u64=0
+        loop {if s>=array.len(stages) {break}
+          let one:str=str.view(array.borrow(stages,s))
+          if str.starts_with(one,"aecho=") {
+            var parts:array<string> =text.split(str.slice(one,6,str.len(one)),":")
+            if array.len(parts)<3 {return result.err("[GA_AUDIO_CONTEXT_TAIL] Echo stage without delays")}
+            var delays:array<string> =text.split(str.view(array.borrow(parts,2)),"|")
+            var longest:f64=0.0
+            var d:u64=0
+            loop {if d>=array.len(delays) {break}
+              let value:f64=match text.parse_f64(str.view(array.borrow(delays,d))) {none=>{return result.err("[GA_AUDIO_CONTEXT_TAIL] Invalid echo delay")},some(v)=>v,}
+              if value>longest {longest=value}
+              d=d+1
+            }
+            total=total+math.ceil(longest*48000.0/1000.0)
+          }
+          s=s+1
+        }
+      },}
+    }
+  },}
+    at=at+1
+  }
+  if total>2880000.0 {return result.err("[GA_AUDIO_CONTEXT_TAIL] Delay and Reverb tails exceed sixty seconds")}
+  let echo:i64=cast.sat(total)
+  result.ok(if echo>240000 {echo}else{240000})
+}
+
 // Native EOF is distinct from the legacy authored-body cache. The original
 // forward graph is processed at normalized 48k before its actual count is read.
 // No new schema is authored; END2 identifies this runtime-only accepted bound.
@@ -3510,12 +3550,15 @@ fn flat_audio_lines(doc: ref<editor.Document>, start: i64, finish: i64, fps: f64
       err(problem) => {return result.err(problem)},ok(value)=>value,
     }
     // Window over the clip's whole audible span (not this chunk) so chunk lines stay byte-stable.
+    let tail_window: i64 = if audio_tail_owner(doc, clip) {
+      match audio_tail_frames(doc, clip) {err(problem)=>{return result.err(problem)},ok(value)=>value+3,}
+    } else {0}
     let track_gain: string = match track_gain_keys(doc, clip, begin, fps, audio_sample_frame(clip.start, fps),
-        audio_sample_frame(editor.clip_end(clip), fps) + if audio_tail_owner(doc, clip) {240003} else {0}) {
+        audio_sample_frame(editor.clip_end(clip), fps) + tail_window) {
       err(problem) => {return result.err(problem)},ok(value)=>value,
     }
     let track_pan_curve: string = match track_pan_keys(doc, clip, begin, fps, audio_sample_frame(clip.start, fps),
-        audio_sample_frame(editor.clip_end(clip), fps) + if audio_tail_owner(doc, clip) {240003} else {0}) {
+        audio_sample_frame(editor.clip_end(clip), fps) + tail_window) {
       err(problem) => {return result.err(problem)},ok(value)=>value,
     }
     let destination_s: f64 = if context_requested or str.len(str.view(fade_keys)) != 0 {
@@ -3744,10 +3787,12 @@ fn nested_audio_define(doc: ref<editor.Document>, clip: editor.Clip, instance: s
   let gain_keys: string = try audio_gain_keys(doc,clip,clip.start,bounds.fps)
   let fade_keys: string = try audio_fade_keys(doc,clip,clip.start,editor.clip_end(clip),bounds.fps,false)
   let pan_keys: string = try audio_pan_keys(doc,clip,clip.start,bounds.fps)
+  // Native-EOF graphs keep their five-second remainder; echo tails use their exact bound.
+  let tail_frames: i64 = if direct_tail {if native_eof {240000}else{try audio_tail_frames(doc,clip)}}else{0}
   let track_gain: string = try track_gain_keys(doc,clip,clip.start,bounds.fps,bounds.first,
-    bounds.last+if direct_tail {240003}else{0})
+    bounds.last+if direct_tail {tail_frames+3}else{0})
   let track_pan: string = try track_pan_keys(doc,clip,clip.start,bounds.fps,bounds.first,
-    bounds.last+if direct_tail {240003}else{0})
+    bounds.last+if direct_tail {tail_frames+3}else{0})
   let gain: f64 = track_gain_scalar(doc,clip,str.len(gain_keys) != 0,str.len(track_gain) != 0)
   if not math.is_finite(gain) or gain < 0.0 or gain > 3.4028234663852886e38 or
       clip.fade_in < 0 or clip.fade_out < 0 {
@@ -3875,7 +3920,7 @@ fn nested_audio_define(doc: ref<editor.Document>, clip: editor.Clip, instance: s
         string.from_int(clip.start)]
       array.push(fields,text.join(phase,":"))
     }
-    disk_bytes=disk_bytes+1920024.0
+    disk_bytes=disk_bytes+cast.float(tail_frames+3)*8.0
   }
   nested_audio_append(tree,fields,disk_bytes)
 }
@@ -3895,7 +3940,8 @@ fn direct_audio_define(doc: ref<editor.Document>,clip: editor.Clip,instance: str
     string.from_int(bounds.first),string.from_int(bounds.last),"1","0","0",
     string.from_float(cast.float(bounds.last-bounds.first)/48000.0),"-"]
   if tail {array.push(neutral,"AUDIOTAIL")}
-  nested_audio_append(tree,neutral,cast.float(bounds.last-bounds.first)*16.0+256.0+if tail {3840048.0}else{0.0})
+  let tail_frames: i64 = if tail {if native_eof {240000}else{try audio_tail_frames(doc,clip)}}else{0}
+  nested_audio_append(tree,neutral,cast.float(bounds.last-bounds.first)*16.0+256.0+if tail {cast.float(tail_frames+3)*16.0}else{0.0})
 }
 
 fn audio_lines(doc: ref<editor.Document>, start: i64, finish: i64, fps: f64, streaming: bool)
@@ -3916,7 +3962,8 @@ fn audio_lines(doc: ref<editor.Document>, start: i64, finish: i64, fps: f64, str
     let tail:bool=audio_tail_owner(doc,clip)
     if (editor.clip_end(clip) <= start and not tail) or clip.start >= finish {continue}
     let bounds: NestedAudioBounds = try nested_audio_bounds(doc,clip)
-    let tail_allowance:i64=if tail {if audio_phase_fps(bounds.fps) {240003}else{240000}}else{0}
+    let echo_tail:i64=if tail {try audio_tail_frames(doc,clip)}else{0}
+    let tail_allowance:i64=if tail {echo_tail+if audio_phase_fps(bounds.fps) {3}else{0}}else{0}
     if bounds.last > 9007199254740991-tail_allowance {return result.err("[GA_AUDIO_CONTEXT_TAIL] Audible tail exceeds exact sample coordinates")}
     let audible_bound:i64=bounds.last+tail_allowance
     if audible_bound <= origin or bounds.first >= finish_sample {continue}
@@ -4065,7 +4112,10 @@ pub fn endpoint_plan(doc:ref<editor.Document>,worker:str,output:str) -> result<E
     let instance:string=text.concat("n",string.from_int(clip.id))
     if clip.nested==0 {let _=try direct_audio_define(doc,clip,str.view(instance),ancestors,tree,audio_native_eof_owner(doc,clip))}
     else {let _=try nested_audio_define(doc,clip,str.view(instance),"-",ancestors,tree,false,false)}
-    array.push(struct.borrow(end,field=roots),endpoint.Root {id:instance,start:bounds.first,body:bounds.last,actual:bounds.last,tail:audio_native_eof_owner(doc,clip) or audio_tail_owner(doc,clip),native_eof:audio_native_eof_owner(doc,clip)})
+    let native_eof:bool=audio_native_eof_owner(doc,clip)
+    let tail:bool=native_eof or audio_tail_owner(doc,clip)
+    let tail_frames:i64=if native_eof {240000}else if tail {try audio_tail_frames(doc,clip)}else{0}
+    array.push(struct.borrow(end,field=roots),endpoint.Root {id:instance,start:bounds.first,body:bounds.last,actual:bounds.last,tail:tail,native_eof:native_eof,tail_frames:tail_frames})
   }
   var root_at:u64=0
   loop {if root_at>=array.len(struct.borrow(end,field=roots)) {break}
@@ -4107,7 +4157,7 @@ fn query_endpoint(child:ref<Child>,reader:ref<proc.LineReader>,end:ref<endpoint.
     let body:i64=match text.parse_i64(str.view(array.borrow(f,6))) {none=>{return result.err("[GA_AUDIO_ENDPOINT] Invalid body")},some(v)=>v,}
     let actual:i64=match text.parse_i64(str.view(array.borrow(f,7))) {none=>{return result.err("[GA_AUDIO_ENDPOINT] Invalid EOF")},some(v)=>v,}
     if gen==0 or (generation!=0 and gen!=generation) or start!=value.start or body!=value.body or actual<start or
-        (not value.native_eof and actual<body-if value.tail {if endpoint.phase_fps(end.fps) {2}else{0}}else{1}) or actual>body+if value.native_eof {240000}else if value.tail {if endpoint.phase_fps(end.fps) {240003}else{240000}}else{1} {return result.err("[GA_AUDIO_ENDPOINT] Worker endpoint geometry differs from accepted plan")}
+        (not value.native_eof and actual<body-if value.tail {if endpoint.phase_fps(end.fps) {2}else{0}}else{1}) or actual>body+if value.native_eof {value.tail_frames}else if value.tail {value.tail_frames+if endpoint.phase_fps(end.fps) {3}else{0}}else{1} {return result.err("[GA_AUDIO_ENDPOINT] Worker endpoint geometry differs from accepted plan")}
     generation=gen
     struct.set(value,actual,field=actual)
     if actual>maximum and not (value.native_eof and actual==start) {maximum=actual}
@@ -4562,14 +4612,38 @@ fn render_session(doc: ref<editor.Document>, child: ref<Child>, reader: ref<proc
                   sounds: ref<array<string>>, cache_directory: str)
                   -> result<unit,string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
   var accepted:EndpointPlan=try endpoint_plan(doc,"",output)
+  // An explicit Mark Out inside the authored program needs no actual EOF: the worker commits
+  // only that sample window (each clip still processed from its own start, so the samples are
+  // the complete-commit samples) and stops decoding there.
+  let program:editor.Transport=doc.program
+  let window_start:i64=audio_sample_frame(if program.mark_in>=0 {program.mark_in}else{0},fps)
+  let window_end:i64=audio_sample_frame(program.mark_out,fps)
+  var ranged:bool=program.mark_out>=0 and window_end>window_start and window_end<=accepted.end.authored and
+    array.len(struct.borrow(accepted,field=lines))>0
+  // Effect tails are found only by rendering to EOF: a window that a tail could reach keeps
+  // the complete commit.
+  var tail_at:u64=0
+  loop {if tail_at>=array.len(struct.borrow(struct.borrow(accepted,field=end),field=roots)) {break}
+    let root:ref<endpoint.Root> =array.borrow(struct.borrow(struct.borrow(accepted,field=end),field=roots),tail_at)
+    if root.tail and root.body<window_end and root.body+root.tail_frames+3>window_start {ranged=false}
+    tail_at=tail_at+1
+  }
   var warm:u64=0
   loop {if warm>=array.len(struct.borrow(accepted,field=lines)) {break}
-    let line:string=nested_audio_runtime_line(array.borrow(struct.borrow(accepted,field=lines),warm),cache_directory)
+    var line:string=nested_audio_runtime_line(array.borrow(struct.borrow(accepted,field=lines),warm),cache_directory)
+    if ranged and str.eq(str.view(line),"NESTCOMMIT") {
+      line=endpoint.fields(["NESTCOMMIT",string.from_int(window_start),string.from_int(window_end)])
+    }
     let _=try export_command(child,reader,str.view(line),cancel)
     warm=warm+1
   }
   struct.set(struct.borrow(accepted,field=end),0,field=generation)
-  let _=try query_endpoint(child,reader,struct.borrow(accepted,field=end),"",1,cancel)
+  if ranged {
+    // No tail reaches the window, so every root's audible span inside it is its authored body.
+    struct.set(struct.borrow(accepted,field=end),window_end,field=actual)
+  }else{
+    let _=try query_endpoint(child,reader,struct.borrow(accepted,field=end),"",1,cancel)
+  }
   let range:editor.Transport=editor.export_range_until(doc,accepted.end.frames)
   if range.mark_out<=range.mark_in {return result.err("[GA_EXPORT_RANGE] the export range is empty")}
   let audio_start:i64=audio_sample_frame(range.mark_in,fps)

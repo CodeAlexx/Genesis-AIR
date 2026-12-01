@@ -114,6 +114,14 @@ fi
 
 mkdir -p "$here/build"
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror "$here/native/file_publish.c" -o "$here/build/air-file-publish"
+# The audio device: AIR std.media.pcm_output's provider (PulseAudio/PipeWire, loaded at run time),
+# found beside the binary by src/native_audio.ai.
+pcm_output="$AIR_HOME/toolkits/pcm-output/native/air_pcm_output_linux.c"
+if [ -f "$pcm_output" ]; then
+  "${CC:-cc}" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIC -shared -fvisibility=hidden "$pcm_output" -o "$here/build/air-pcm-output.so" -ldl
+else
+  echo "genesis-air: [GA_SDK_PCM_OUTPUT] AIR SDK has no toolkits/pcm-output; playback will be silent" >&2
+fi
 mode=${MODE:-release}
 echo "genesis-air: building against AIR $AIR_SDK_COMMIT ($mode)"
 # Capture the report even when the compile fails: the diagnostics live inside it, and

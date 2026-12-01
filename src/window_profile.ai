@@ -94,9 +94,9 @@ pub fn start_local(root:str) -> result<Profile,string> effects {alloc,fs.meta,fs
 pub fn stamp(profile: ref<Profile>) -> u64 effects {time} {
   if profile.enabled {time.monotonic_ns()}else{0}
 }
-pub fn sample(library: ref<option<CAbiLibrary>>, row: ref<Row>, after: bool) -> unit effects {alloc,ffi} {
+pub fn sample(library: ref<option<audio.Device>>, row: ref<Row>, after: bool) -> unit effects {alloc,ffi} {
   match ref.swap(library,option.none()) {none=>{},some(opened)=>{
-    var device: CAbiLibrary = opened
+    var device: audio.Device = opened
     struct.set(row,true,field=clock_sampled)
     let clock: audio.Clock = audio.clock(device)
     if after {

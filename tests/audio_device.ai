@@ -1,9 +1,19 @@
 module genesis.tests.audio_device
+import std.system as system
 import std.text as text
 import "../src/native_audio.ai" as audio
-pub fn main(args: view<str>) -> i32 effects {alloc, ffi, io.write, time} {
+pub fn main(args: view<str>) -> i32 effects {alloc, env, ffi, fs.meta, fs.read, io.write, time} {
   if view.len(args) < 2 { return 2 }
-  var library: CAbiLibrary = match audio.open() { ok(value) => value, err(problem) => { io.write(problem)
+  // This plays audible test tones. Off Windows it only runs into a named private sink
+  // (the provider plays nowhere else); see tests/audio_sink_guard.py.
+  if not str.eq(str.view(system.platform()), "windows") {
+    match env.get("AIR_PCM_OUTPUT_DEVICE") {
+      none => { io.write("[GA_TEST_AUDIO_SINK] Refusing to play: set AIR_PCM_OUTPUT_DEVICE to a private null sink\n")
+        return 13 },
+      some(_) => {},
+    }
+  }
+  var library: audio.Device = match audio.open() { ok(value) => value, err(problem) => { io.write(problem)
     return 3 }, }
   let opened: string = audio.request(library, "start", "")
   if not str.eq(str.view(opened), "ok") { io.write(opened)

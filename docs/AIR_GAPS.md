@@ -979,3 +979,68 @@ experiment increases actual preparation to eight total credits, keeps worker
 windows and packet FIFO at two, and requests consecutive refill independently of
 the old adaptive 50 ms lead horizon. Its native acceptance remains pending. See
 the [exact experiments and limitations](WINDOWS_PLAYBACK_VALIDATION_2026-10-10.md).
+
+## Audio output on Linux, cold audio preparation and automation proofs (2026-11-30)
+
+**Linux had no audio device.** `src/native_audio.ai` opened the Windows-only
+`genesis-native-audio` package, so Linux playback and scrub ran silently. AIR now provides
+`std.media.pcm_output` (provider `air-pcm-output`, `toolkits/pcm-output`): the Windows waveOut
+provider moved there with its position unwrapping unchanged, and Linux plays through the
+PulseAudio protocol (PulseAudio or PipeWire) loaded at run time. Genesis keeps its operation
+names and `GA_AUDIO_*` codes. On a private PipeWire null sink (never the speakers),
+`genesis-audio-device` passes and `tests/audio_clock.py` measures 19 s with -0.664 ms drift,
+12.351 ms phase range and zero drain/resume shortfall; recorded output is sample-exact.
+
+**Cold audio preparation.** Measured on a generated 21-minute 44.1 kHz AAC clip, one
+`NESTCOMMIT` (first Play, export, waveform cache) took 3.6-4.6 s: decode+resample 1.7 s,
+leaf envelope 0.24 s, leaf float writes 0.43 s, and 2.1 s for the clip's neutral wrapper,
+which copied the leaf cache into a sum file, decoded that sum again through an identity
+FFmpeg graph and wrote a third identical copy. The worker now publishes the leaf cache as the
+wrapper output (rewriting -0.0 as +0.0, as the sum did), skips envelopes without fades or
+curves, writes and reads float blocks in place, and renders independent source leaves on up
+to four threads. Median of three runs (load average about 6): 21-min clip 2.17 -> 1.11 s,
+5-min clip 0.83 -> 0.20 s, four overlapping clips 1.71 -> 0.34 s, delay tail 0.34 -> 0.12 s,
+compressor chain 4.16 -> 2.86 s; scratch disk per direct clip is one float body instead of
+three. A marked export now commits only its range (`NESTCOMMIT <first> <last>`): direct clips
+still decode from their own start but store just the range and stop at Mark Out, and clips
+outside it are skipped; a 1-minute range of the 21-minute clip took 0.12 s at minute 1 and
+1.0 s at minute 20, storing 23 MB instead of 484 MB, with the complete commit's samples.
+Native-EOF (retimed or dynamics) clips and ranges an effect tail can reach keep the complete
+commit. Accepted root caches and whole-program device pulls are byte-identical
+to the previous worker on all five fixtures; the comparator detects a one-LSB change, a
+one-frame shift and a one-ulp cache change.
+
+**Automation: playback = scrub = export.** `tests/audio_automation_equality.py` plays keyed
+track gain, track pan and clip gain projects (one at 59.94 fps) the way the window does and
+exports them: scrub windows equal the playback pulls exactly, and every playback sample lies
+within the quantizer bound of the PCM24 master (max 0.5039 LSB, bound 0.5078); a one-frame
+shift, a 1% key change and a one-frame scrub offset are detected.
+
+**Effect tails up to sixty seconds; Normalize cap (measured).** A retained echo tail is
+exactly the sum of each echo stage's longest delay (FFmpeg `aecho`, checked: 2000 ms -> 96,000
+frames, three stages -> 288,000). Each clip's tail is now bounded by that sum (at least the
+former 5 s, at most 60 s) in the planner, the endpoint descriptor (per-root bound) and the
+worker, and it is read and written in 5 s blocks: the worker holds one block per clip at any
+bound, plus FFmpeg's own echo delay lines, which the 60 s cap also bounds (measured peak
+worker memory 51.6 MB for 6 s, 73.2 MB for thirty stacked 2 s delays = 60 s). Three, five and
+thirty stacked echoes render bit-identically to FFmpeg's own chain (cache and PCM16 pulls);
+a 61 s chain is refused before decoding and keeps the accepted tree; a clip with three 2 s
+Delay filters exports its 6 s body plus the full 6 s tail (the previous worker refused it).
+Normalize stays body-capped for retimed graphs: with the pinned 48 kHz chain, `atempo`
+followed by `loudnorm` produced -75 to +336 frames relative to the `atempo`-only count over
+six inputs, outside the two-frame native-EOF proof; without retime `loudnorm` preserved the
+exact count for every tested length and frame size.
+
+**Exported MP4/MOV duration (FFmpeg 8).** `tests/audio_export_length.py` failed on the unmodified
+worker with system FFmpeg 8.0.1 (`duration_ts` 1584 for 1600 samples). The coded AAC was
+complete; the mov muxer declared the edit list in its 1000 Hz movie timescale (33 ms). The
+worker now sets `movie_timescale` to the audio rate: for 44.1 and 48 kHz sources the exported
+edit list, `mvhd` and probed duration equal the timeline count exactly (1600/4801/48001), and
+MKV (PCM24, FLAC) output decodes to identical samples as before.
+
+**Linux test sound goes only to private sinks.** Harnesses that can play
+(`playback_timing.py`, `window_playback.py`, `window_file_picker.py`, `audio_clock.py`,
+`genesis-audio-device`) refuse unless `AIR_PCM_OUTPUT_DEVICE` names a PipeWire null sink, or
+create and remove their own with `--private-sink` (`tests/audio_sink_guard.py`).
+`playback_timing.py --private-sink` passes on Linux (6 s: 180 pictures, no underruns or early
+pictures, 828 pixel checks).

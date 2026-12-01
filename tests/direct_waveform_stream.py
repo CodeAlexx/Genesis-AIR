@@ -83,7 +83,8 @@ def run(root,worker):
         streamed=Worker(worker);cached=Worker(worker)
         try:
             define(cached,old_cache,rows);cached.command("NESTCOMMIT")
-            assert len(list(old_cache.glob("*.rf64")))==3,"Cached oracle did not exercise all three complete bodies"
+            # One complete body: the leaf cache is published as its neutral wrapper's output.
+            assert len(list(old_cache.glob("*.rf64")))==1,"Cached oracle did not commit its complete body"
             for count in (1,600,25567,65536):
                 output=stream_cache/f"peak-{count}.f32"
                 reference=old_cache/f"peak-{count}.f32"

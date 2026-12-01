@@ -2,6 +2,9 @@
 """Exercise Play/Pause in the actual X11 canvas with the fake media provider."""
 
 import argparse
+import atexit
+import contextlib
+from audio_sink_guard import child_env, playback_sink
 import json
 import os
 from pathlib import Path
@@ -57,9 +60,14 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--stdlib", type=Path, required=True)
     parser.add_argument("--display", default=os.environ.get("DISPLAY"))
+    parser.add_argument("--private-sink", action="store_true", help="Linux: play into a new private null sink")
     parser.add_argument("--worker", type=Path,
                         help="exercise real timeline audio through gcompose")
     args = parser.parse_args()
+    # Play and scrub make sound: Linux refuses unless it plays into a private null sink.
+    sink_stack = contextlib.ExitStack()
+    sink = sink_stack.enter_context(playback_sink(args.private_sink))
+    atexit.register(sink_stack.close)
     assert args.display, "an X11 display is required"
     binary = args.binary.resolve()
     stdlib = args.stdlib.resolve()
@@ -72,6 +80,7 @@ def main():
             env = dict(os.environ, DISPLAY=args.display, AIR_STDLIB=str(stdlib),
                        GENESIS_SCRATCH=str(work / "scratch"),
                        XDG_CACHE_HOME=str(work / "cache"))
+            env = child_env(env, sink)
             project = work / "demo.air"
             if args.worker:
                 env.pop("GENESIS_FAKE_PROVIDER", None)
