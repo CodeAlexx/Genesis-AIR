@@ -39,12 +39,19 @@ def guards(worker,root,summary):
      return target
     try:
      define(rows());p.command('NESTCOMMIT');before=hashes()
-     # Native EOF actually exceeds five seconds; renderer must refuse rather than truncate.
+     # A six-second echo exceeds the former five-second budget: its bound is its own delay.
      chain='aecho=0.8:0.9:6000:0.4'
      ref=subprocess.run([str(tool(worker,'ffmpeg')),'-v','error','-nostdin','-i',str(source),'-af','aformat=sample_fmts=flt,'+chain+',aformat=sample_fmts=flt','-f','f32le','pipe:1'],capture_output=True,timeout=30,creationflags=FLAGS)
      assert ref.returncode==0 and len(ref.stdout)//8==480000,len(ref.stdout)//8
-     define(rows(chain));p.command('NESTCOMMIT','GA_AUDIO_CONTEXT_TAIL');assert hashes()==before
-     report['checks'].append(dict(kind='actual EOF overrun',actual_tail_frames=288000,total_cap_frames=240000,refused_not_truncated=True,old_cache_unchanged=True))
+     define(rows(chain));p.command('NESTCOMMIT')
+     raw=next(cache.glob('*-1-output.rf64')).read_bytes();actual=np.frombuffer(raw,dtype='<f4',offset=data_offset(raw)).reshape(-1,2)
+     want=np.frombuffer(ref.stdout,dtype='<f4').reshape(-1,2)
+     assert len(actual)==len(want) and float(np.max(np.abs(actual-want)))<=2e-6,(len(actual),len(want))
+     report['checks'].append(dict(kind='six-second echo tail beyond the former budget',actual_tail_frames=288000,float_maximum_error=float(np.max(np.abs(actual-want)))))
+     define(rows());p.command('NESTCOMMIT');before=hashes()
+     # An echo longer than sixty seconds is refused before decoding; the accepted tree stays.
+     define(rows('aecho=0.8:0.9:60001:0.4'));p.command('NESTCOMMIT','GA_AUDIO_CONTEXT_TAIL');assert hashes()==before
+     report['checks'].append(dict(kind='echo tail beyond sixty seconds',declared_tail_frames=2880048,cap_frames=2880000,refused_not_truncated=True,old_cache_unchanged=True))
      mix();report['checks'].append(dict(kind='prior accepted tree usable after refused replacement'))
      # Every body/output/sum plus worst-case tail is reserved before decoder work.
      big=1036800000;rs=[]

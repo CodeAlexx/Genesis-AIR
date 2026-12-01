@@ -1016,16 +1016,20 @@ exports them: scrub windows equal the playback pulls exactly, and every playback
 within the quantizer bound of the PCM24 master (max 0.5039 LSB, bound 0.5078); a one-frame
 shift, a 1% key change and a one-frame scrub offset are detected.
 
-**Tail budget and Normalize cap (unchanged, reasons measured).** Echo tails are exactly the
-sum of each echo stage's longest delay (FFmpeg `aecho`, checked: 2000 ms -> 96,000 frames,
-three stages -> 288,000). A single Delay (UI maximum 2000 ms) or Reverb (at most 316 ms) is
-far inside the five-second budget; only three or more stacked echo filters exceed it.
-Lifting it needs a per-clip bound carried by the planner, the endpoint descriptor and the
-worker (nine sites use 240000/240003 today); the tail would stream in 5 s blocks, so memory
-stays one block per clip. Normalize stays body-capped for retimed graphs: with the pinned
-48 kHz chain, `atempo` followed by `loudnorm` produced -75 to +336 frames relative to the
-`atempo`-only count over six inputs, outside the two-frame native-EOF proof; without retime
-`loudnorm` preserved the exact count for every tested length and frame size.
+**Effect tails up to sixty seconds; Normalize cap (measured).** A retained echo tail is
+exactly the sum of each echo stage's longest delay (FFmpeg `aecho`, checked: 2000 ms -> 96,000
+frames, three stages -> 288,000). Each clip's tail is now bounded by that sum (at least the
+former 5 s, at most 60 s) in the planner, the endpoint descriptor (per-root bound) and the
+worker, and it is read and written in 5 s blocks: the worker holds one block per clip at any
+bound, plus FFmpeg's own echo delay lines, which the 60 s cap also bounds (measured peak
+worker memory 51.6 MB for 6 s, 73.2 MB for thirty stacked 2 s delays = 60 s). Three, five and
+thirty stacked echoes render bit-identically to FFmpeg's own chain (cache and PCM16 pulls);
+a 61 s chain is refused before decoding and keeps the accepted tree; a clip with three 2 s
+Delay filters exports its 6 s body plus the full 6 s tail (the previous worker refused it).
+Normalize stays body-capped for retimed graphs: with the pinned 48 kHz chain, `atempo`
+followed by `loudnorm` produced -75 to +336 frames relative to the `atempo`-only count over
+six inputs, outside the two-frame native-EOF proof; without retime `loudnorm` preserved the
+exact count for every tested length and frame size.
 
 **Exported MP4/MOV duration (FFmpeg 8).** `tests/audio_export_length.py` failed on the unmodified
 worker with system FFmpeg 8.0.1 (`duration_ts` 1584 for 1600 samples). The coded AAC was

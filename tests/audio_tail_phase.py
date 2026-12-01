@@ -173,12 +173,12 @@ def run(worker, report_path):
                 assert peak_error <= 2e-6
                 accepted = hashes()
                 if cap:
-                    over = "aecho=0.8:0.9:5000.020833333334:0.4"
-                    assert len(reference(rate, fps, length, over)) - len(pre) == 240001
+                    over = "aecho=0.8:0.9:60000.020833333334:0.4"
+                    assert len(reference(rate, fps, length, over)) - len(pre) == 2880001
                     define([rows[0].replace(chain, over), rows[1]])
                     cmd("NESTCOMMIT", "GA_AUDIO_CONTEXT_TAIL")
                     assert hashes() == accepted
-                    report["refusals"].append(dict(kind="true five-second plus one tail", phase=len(pre)-N, old_cache_unchanged=True))
+                    report["refusals"].append(dict(kind="true sixty-second plus one tail", phase=len(pre)-N, old_cache_unchanged=True))
                 if rate == 44100 and fps == Fraction(60000, 1001) and chain == "anull" and offset == 0:
                     token = next(t for t in rows[0].split() if t.startswith("AUDIOPHASE:"))
                     for unsupported in ("25", "50", "120", "59.94"):
@@ -221,8 +221,8 @@ def run(worker, report_path):
                 check(rate, fps, origin, length, offset, place, "anull")
         for fps in (Fraction(25), Fraction(50), Fraction(120)):
             check(48000, fps, 1, 61, 2, 4, "aecho=0.8:0.9:250:0.4", marked=False)
-        # Opposite signed phase seams prevent a positive-only allowance from
-        # silently accepting a genuine five-seconds-plus-one native DSP tail.
+        # Opposite signed phase seams prevent the phase allowance from silently
+        # accepting a genuine sixty-seconds-plus-one echo tail (the tail cap).
         check(44100, Fraction(60000,1001), 3, 44, 2, 6, "aecho=0.8:0.9:5000:0.4", cap=True)
         check(44100, Fraction(30000,1001), 1, 16, 2, 4, "aecho=0.8:0.9:5000:0.4", cap=True)
         assert len(report["cases"]) == 26 and len(report["refusals"]) == 7

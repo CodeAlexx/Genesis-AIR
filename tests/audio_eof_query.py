@@ -63,8 +63,9 @@ def main():
   oldhash=hashes();define(rs);hit=query();assert hit==second and hashes()==oldhash
   result['identity'].append(dict(kind='pending errors preserve complete transaction; replacement increments; identical hit retains',first=first,replacement=second,hit=hit));result['checks']+=1
   # Failed replacement advances internal build serial but cannot relabel accepted tree.
-  define(rows('aecho=0.8:0.9:6000:0.4'),False);p.command('NESTCOMMIT','GA_AUDIO_CONTEXT_TAIL');assert hashes()==oldhash and query(generation=second[0])==second
-  result['identity'].append(dict(kind='failed six-second actual EOF replacement retains old accepted generation/cache',accepted=second));result['checks']+=1
+  # A refused replacement (an echo tail beyond the sixty-second cap) keeps the accepted tree.
+  define(rows('aecho=0.8:0.9:61000:0.4'),False);p.command('NESTCOMMIT','GA_AUDIO_CONTEXT_TAIL');assert hashes()==oldhash and query(generation=second[0])==second
+  result['identity'].append(dict(kind='failed over-sixty-second echo replacement retains old accepted generation/cache',accepted=second));result['checks']+=1
   define(rows('aecho=0.8:0.9:250:0.4',ident='other'));other=query('other');assert other[0]>second[0]
   refusal('NESTEND 3 bus 0');result['identity'].append(dict(kind='reused and unknown root identity refused',other=other));result['checks']+=1
   chains=[('neutral','anull'),('delay','aecho=0.8:0.9:250:0.4'),('reverb','aecho=0.8:0.9:47|97|151|211:0.15|0.12|0.09|0.06'),('ordered','aecho=0.8:0.9:250:0.4,volume=0.73,aecho=0.8:0.9:47|97|151|211:0.15|0.12|0.09|0.06')]

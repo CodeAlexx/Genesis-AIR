@@ -1105,7 +1105,7 @@ pub fn endpoint_picture_ready(state:ref<App>) -> bool effects {} {
 }
 pub fn request_endpoint_seek(state:ref<App>,frame:i64) -> bool effects {alloc} {
   let owner:u64=state.document.active
-  let maximum:i64=match endpoint.frame_end(1037040003,editor.sequence_fps(struct.borrow(state,field=document),owner)) {ok(v)=>v,err(_)=>0,}
+  let maximum:i64=match endpoint.frame_end(endpoint.max_samples(),editor.sequence_fps(struct.borrow(state,field=document),owner)) {ok(v)=>v,err(_)=>0,}
   if frame<0 or frame>=maximum {return false}
   struct.set(state,false,field=endpoint_end_requested)
   struct.set(state,frame,field=endpoint_seek_requested)

@@ -2,12 +2,16 @@
 module genesis.audio_endpoint
 import std.math as math
 import std.text as text
-pub type Root = struct {id:string,start:i64,body:i64,actual:i64,tail:bool,native_eof:bool}
+// tail_frames: the frames a retained tail may add after the body (0 without a tail; native
+// EOF graphs 240000; echo tails their summed longest delays, at most sixty seconds).
+pub type Root = struct {id:string,start:i64,body:i64,actual:i64,tail:bool,native_eof:bool,tail_frames:i64}
+// Six hours of authored samples plus the longest admitted tail and its three-sample phase seam.
+pub fn max_samples() -> i64 effects {} {1036800000+2880003}
 pub type End = struct {generation:u64,authored:i64,actual:i64,frames:i64,fps:f64,roots:array<Root>}
 pub fn empty() -> End effects {alloc} {End {generation:0,authored:0,actual:0,frames:0,fps:30.0,roots:array.new()}}
 pub fn sample(frame:i64,fps:f64) -> i64 effects {} {cast.sat(math.floor(cast.float(frame)*48000.0/fps+0.5))}
 pub fn frame_end(samples:i64,fps:f64) -> result<i64,string> effects {alloc} {
-  if samples<0 or samples>1037040003 or not math.is_finite(fps) or fps<=0.0 or fps>1000.0 {
+  if samples<0 or samples>max_samples() or not math.is_finite(fps) or fps<=0.0 or fps>1000.0 {
     return result.err("[GA_AUDIO_ENDPOINT] Invalid endpoint geometry")
   }
   var frame:i64=cast.sat(math.ceil(cast.float(samples)*fps/48000.0))
@@ -27,8 +31,11 @@ pub fn encode(value:ref<End>) -> string effects {alloc} {
   var i:u64=0
   loop {if i>=array.len(struct.borrow(value,field=roots)) {break}
     let root:ref<Root> =array.borrow(struct.borrow(value,field=roots),i)
-    array.push(lines,fields([string.copy(str.view(struct.borrow(root,field=id))),string.from_int(root.start),string.from_int(root.body),
-      string.from_int(root.actual),if root.native_eof {"2"}else if root.tail {"1"}else{"0"}]))
+    var root_fields:array<string> =[string.copy(str.view(struct.borrow(root,field=id))),string.from_int(root.start),string.from_int(root.body),
+      string.from_int(root.actual),if root.native_eof {"2"}else if root.tail {"1"}else{"0"}]
+    // The bound is written only when it differs from the five-field default (5 s with a tail).
+    if root.tail_frames!=if root.tail {240000}else{0} {array.push(root_fields,string.from_int(root.tail_frames))}
+    array.push(lines,fields(root_fields))
     i=i+1
   }
   text.join(lines,"\n")
@@ -52,20 +59,23 @@ pub fn decode(data:str) -> result<End,string> effects {alloc} {
   var maximum:i64=0
   loop {if i>=array.len(lines) {break}
     var f:array<string> =text.split(str.view(array.borrow(lines,i))," ")
-    if array.len(f)!=5 {return result.err("[GA_AUDIO_ENDPOINT] Invalid root descriptor")}
+    if array.len(f)!=5 and array.len(f)!=6 {return result.err("[GA_AUDIO_ENDPOINT] Invalid root descriptor")}
     let start:i64=match text.parse_i64(str.view(array.borrow(f,1))) {none=>{return result.err("[GA_AUDIO_ENDPOINT] Invalid root start")},some(v)=>v,}
     let body:i64=match text.parse_i64(str.view(array.borrow(f,2))) {none=>{return result.err("[GA_AUDIO_ENDPOINT] Invalid root body")},some(v)=>v,}
     let actual:i64=match text.parse_i64(str.view(array.borrow(f,3))) {none=>{return result.err("[GA_AUDIO_ENDPOINT] Invalid root EOF")},some(v)=>v,}
     let native_eof:bool=modern and str.eq(str.view(array.borrow(f,4)),"2")
     let tail:bool=native_eof or str.eq(str.view(array.borrow(f,4)),"1")
-    if (not tail and not str.eq(str.view(array.borrow(f,4)),"0")) or start<0 or body<=start or body>1036800000 or actual<start or actual>body+if native_eof {240000}else if tail {if phase_fps(end.fps) {240003}else{240000}}else{1} or (not native_eof and actual<body-if tail {if phase_fps(end.fps) {2}else{0}}else{1}) {return result.err("[GA_AUDIO_ENDPOINT] Invalid root sample bounds")}
+    // Five-field roots predate per-clip tail bounds: they carry the original five seconds.
+    let tail_frames:i64=if array.len(f)==6 {match text.parse_i64(str.view(array.borrow(f,5))) {none=>{return result.err("[GA_AUDIO_ENDPOINT] Invalid root tail bound")},some(v)=>v,}}else if tail {240000}else{0}
+    if tail_frames<0 or tail_frames>2880000 or (tail and tail_frames<240000) or (not tail and tail_frames!=0) {return result.err("[GA_AUDIO_ENDPOINT] Invalid root tail bound")}
+    if (not tail and not str.eq(str.view(array.borrow(f,4)),"0")) or start<0 or body<=start or body>1036800000 or actual<start or actual>body+if native_eof {tail_frames}else if tail {tail_frames+if phase_fps(end.fps) {3}else{0}}else{1} or (not native_eof and actual<body-if tail {if phase_fps(end.fps) {2}else{0}}else{1}) {return result.err("[GA_AUDIO_ENDPOINT] Invalid root sample bounds")}
     if actual>maximum and not (native_eof and actual==start) {maximum=actual}
     var n:u64=0
     loop {if n>=array.len(struct.borrow(end,field=roots)) {break}
       if str.eq(str.view(array.borrow(struct.borrow(end,field=roots),n).id),str.view(array.borrow(f,0))) {return result.err("[GA_AUDIO_ENDPOINT] Duplicate root")}
       n=n+1
     }
-    array.push(struct.borrow(end,field=roots),Root {id:string.copy(str.view(array.borrow(f,0))),start:start,body:body,actual:actual,tail:tail,native_eof:native_eof})
+    array.push(struct.borrow(end,field=roots),Root {id:string.copy(str.view(array.borrow(f,0))),start:start,body:body,actual:actual,tail:tail,native_eof:native_eof,tail_frames:tail_frames})
     i=i+1
   }
   if maximum!=end.actual or (array.len(struct.borrow(end,field=roots))>0 and end.generation==0) {return result.err("[GA_AUDIO_ENDPOINT] Invalid accepted graph identity")}
