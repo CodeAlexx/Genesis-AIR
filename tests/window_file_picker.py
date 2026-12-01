@@ -2,6 +2,9 @@
 """Exercise file selection, timeline insertion, and ruler scrubbing in X11."""
 
 import argparse
+import atexit
+import contextlib
+from audio_sink_guard import child_env, playback_sink
 import json
 import os
 from pathlib import Path
@@ -67,9 +70,14 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--stdlib", type=Path, required=True)
     parser.add_argument("--display", default=os.environ.get("DISPLAY"))
+    parser.add_argument("--private-sink", action="store_true", help="Linux: play into a new private null sink")
     parser.add_argument("--maximized", action="store_true")
     parser.add_argument("--worker", type=Path)
     args = parser.parse_args()
+    # Play and scrub make sound: Linux refuses unless it plays into a private null sink.
+    sink_stack = contextlib.ExitStack()
+    sink = sink_stack.enter_context(playback_sink(args.private_sink))
+    atexit.register(sink_stack.close)
     assert args.display, "an X11 display is required"
 
     with TemporaryDirectory(prefix="genesis-picker-") as temporary:
@@ -106,6 +114,7 @@ def main():
                    PICKER_CALLS=str(calls), PICKER_MEDIA=str(media),
                    PICKER_PROJECT=str(project),
                    PATH=str(work) + os.pathsep + os.environ.get("PATH", ""))
+        env = child_env(env, sink)
         if args.worker:
             env.pop("GENESIS_FAKE_PROVIDER", None)
             env["GENESIS_GCOMPOSE"] = str(args.worker.resolve())
