@@ -752,6 +752,14 @@ def main():
                         "--report", Path(temporary) / "compound-stabilize.json"], env)
             assert done.returncode == 0, done.stdout + done.stderr
             print("  compound Stabilize: analyzed group warp exact, jitter reduced, never-analyzed refused")
+            timer_client = Path(temporary) / "genesis-timer-split"
+            done = run([airc, "build", HERE / "timer_split.ai", "--mode", "release", "-o", timer_client], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            done = run([sys.executable, HERE / "timer_split.py", "--binary", binary.resolve(), "--worker", worker.resolve(),
+                        "--client", timer_client, "--work", Path(temporary) / "timer-split",
+                        "--report", Path(temporary) / "timer-split.json"], env)
+            assert done.returncode == 0, done.stdout + done.stderr
+            print("  Timer Split: every master frame unchanged, restarted count control differs")
 
     print("genesis-air: tests complete")
     return 1 if args.media and real_blocked else 0

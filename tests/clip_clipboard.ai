@@ -324,11 +324,13 @@ pub fn main(args:view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,i
   let timer:u64=option.unwrap(editor.add_filter(struct.borrow(state,field=document),neighbour,"timer"))
   let _=editor.set_key(struct.borrow(state,field=document),neighbour,"opacity",-4,0.2,1)
   let _=editor.set_key(struct.borrow(state,field=document),neighbour,"opacity",120,0.9,2)
+  // A keyed fade length cannot be cut without losing its ramp (a Timer no longer refuses: it keeps counting).
+  let _=editor.set_key(struct.borrow(state,field=document),neighbour,"fade_in",2,4.0,0)
   let occupied_before:string=stable(state)
   let blocked:commands.Result=commands.paste_clip(state,occupied.track,130)
   let _=test.check(suite,not blocked.ok,"Overwrite refuses a temporal survivor that cannot retain its history")
   let _=test.eq_str(suite,stable(state),occupied_before,"No lift, allocated filter or history leaks from refused overwrite")
-  let _=editor.set_filter_enabled(struct.borrow(state,field=document),timer,false)
+  let _=editor.remove_key(struct.borrow(state,field=document),neighbour,"fade_in",2)
   let accepted:commands.Result=commands.paste_clip(state,occupied.track,130)
   let _=test.check(suite,accepted.ok,"Supported occupied-range overwrite creates both intact survivors")
   let _=test.eq_str(suite,content(struct.borrow(state,field=document),accepted.value),content(struct.borrow(state,field=document),occupied_id),"Inserted settings remain exact through overwrite")
@@ -339,9 +341,12 @@ pub fn main(args:view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,i
   loop {if scan>=editor.clip_count(struct.borrow(state,field=document)) {break}
     let value:editor.Clip=array.get(struct.borrow(struct.borrow(state,field=document),field=clips),scan)
     if value.start==154 and value.length==46 and value.track==occupied.track {
-      found_right=editor.key_count(struct.borrow(state,field=document),value.id,"opacity")==2 and editor.filter_count(struct.borrow(state,field=document),value.id)==1}
+      let right_timer:u64=match editor.filter_at(struct.borrow(state,field=document),value.id,0) {some(f)=>f,none=>0,}
+      found_right=editor.key_count(struct.borrow(state,field=document),value.id,"opacity")==2 and editor.filter_count(struct.borrow(state,field=document),value.id)==1 and
+        editor.filter_param(struct.borrow(state,field=document),right_timer,"origin",0.0)==54.0}
     scan=scan+1}
-  let _=test.check(suite,found_right,"Right survivor retains its filter and complete rebased key context")
+  let _=test.check(suite,found_right,"Right survivor retains its filter, its Timer count (origin 54) and complete rebased key context")
+  let _=test.check(suite,editor.filter_param(struct.borrow(state,field=document),timer,"origin",0.0)==0.0,"Left survivor's Timer keeps origin 0")
   let _=test.done(suite)
 
   let _=test.start(suite,"Invalid Copy and Cut leave the previous immutable payload intact")

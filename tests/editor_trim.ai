@@ -229,6 +229,9 @@ fn refused(suite: ref<test.Suite>) -> unit effects {alloc,fs.meta,fs.write,time}
   let _ = test.start(suite,"Unsupported phase fades rate and local history refuse without any document mutation")
   var variant: u64 = 0
   loop {if variant >= 12 {break}
+    // An enabled Timer no longer refuses (its origin moves with the head); see timer_head_trim.
+    if variant == 7 {variant=variant+1
+      continue}
     var doc: editor.Document = editor.document(30.0,1920,1080)
     let source: u64 = editor.add_source(doc,"sample.mov","Sample",1000,30.0)
     let track: u64 = editor.add_track(doc,doc.active,editor.track_video(),"V1")
@@ -317,7 +320,7 @@ fn lifted(suite: ref<test.Suite>) -> unit effects {alloc,fs.meta,fs.write,time} 
   let track: u64 = editor.add_track(doc,doc.active,editor.track_video(),"V1")
   let first: u64 = option.unwrap(editor.place(doc,track,source,0,60,0))
   let second: u64 = option.unwrap(editor.place(doc,track,source,0,96,60))
-  let _ = editor.add_filter(doc,second,"timer")
+  let _ = editor.set_key(doc,second,"fade_in",0,0.0,curve.linear())
   let before: string = encoded(doc)
   let _ = test.check(suite,not editor.lift_range_possible(doc,track,30,90),"Whole-range preflight sees unsupported later head context")
   editor.lift_range(doc,track,30,90)
@@ -397,6 +400,29 @@ fn fractional_identity(suite: ref<test.Suite>) -> unit effects {alloc,fs.meta,fs
   ()
 }
 
+// A head trim, roll or tail trim keeps every frame's Timer count: the origin moves with the head.
+fn timer_head_trim(suite: ref<test.Suite>) -> unit effects {alloc,fs.meta,fs.write,time} {
+  let _ = test.start(suite,"Timer origin follows head trims and rolls; tail trims keep it")
+  var doc: editor.Document = editor.document(30.0,1920,1080)
+  let source: u64 = editor.add_source(doc,"sample.mov","Sample",1000,30.0)
+  let track: u64 = editor.add_track(doc,doc.active,editor.track_video(),"V1")
+  let id: u64 = option.unwrap(editor.place(doc,track,source,48,96,30))
+  let timer: u64 = option.unwrap(editor.add_filter(doc,id,"timer"))
+  let _ = test.check(suite,editor.trim_start(doc,id,54),"Head trim of a clip with an enabled Timer succeeds")
+  let _ = test.near_f64(suite,editor.filter_param(doc,timer,"origin",0.0),24.0,0.0,"Origin moves with the 24-frame head trim")
+  let _ = test.check(suite,editor.trim_start(doc,id,44),"Head extension succeeds")
+  let _ = test.near_f64(suite,editor.filter_param(doc,timer,"origin",0.0),14.0,0.0,"Origin moves back with a head extension")
+  let _ = test.check(suite,editor.trim_end(doc,id,40),"Tail trim succeeds")
+  let _ = test.near_f64(suite,editor.filter_param(doc,timer,"origin",0.0),14.0,0.0,"Tail trim keeps the origin")
+  let next: u64 = option.unwrap(editor.place(doc,track,source,300,50,84))
+  let next_timer: u64 = option.unwrap(editor.add_filter(doc,next,"timer"))
+  let _ = test.eq_i64(suite,editor.roll(doc,id,next,4),4,"Roll moves the shared cut")
+  let _ = test.near_f64(suite,editor.filter_param(doc,next_timer,"origin",0.0),4.0,0.0,"Roll moves the right clip's origin")
+  let _ = test.near_f64(suite,editor.filter_param(doc,timer,"origin",0.0),14.0,0.0,"Roll keeps the left clip's origin")
+  let _ = test.done(suite)
+  ()
+}
+
 pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,io.write,process,time} {
   if view.len(args) < 2 {return 2}
   let root: str = view.get(args,1)
@@ -406,7 +432,8 @@ pub fn main(args: view<str>) -> i32 effects {alloc,env,fs.meta,fs.read,fs.write,
   fade_edges(suite)
   sample_bounds(suite)
   refused(suite)
+  timer_head_trim(suite)
   lifted(suite)
   fractional_identity(suite)
-  test.conclude(suite,path.join(root,"editor-trim-tests.json"),8)
+  test.conclude(suite,path.join(root,"editor-trim-tests.json"),9)
 }

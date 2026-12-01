@@ -112,6 +112,10 @@ fn refusal_domain(s:ref<test.Suite>) -> unit effects {alloc,fs.meta,fs.write,tim
   let _=test.start(s,"Unproved source time direction enabled graphs and automation refuse before mutation")
   var mode:u64=0
   loop {if mode>=14 {break}
+    // Mode 13 (an enabled Timer beside a supported 48 kHz tail) no longer refuses:
+    // std.editor keeps the timer count in its origin (editor_split/editor_trim cover it).
+    if mode==13 {mode=mode+1
+      continue}
     var doc:editor.Document=seed(if mode==0 {59.94}else if mode==1 {25.0}else{30.0},"delay")
     let original:editor.Clip=first(doc)
     let id:u64=original.id
