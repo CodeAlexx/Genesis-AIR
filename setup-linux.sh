@@ -133,9 +133,12 @@ fi
 if [ "$STAGE" = smoke ]; then
   [ -n "$MEDIA" ] || fail "--stage smoke needs --media FILE (a short video with sound)"
   log "real-media worker smoke"
-  if (cd "$G" && GENESIS_GCOMPOSE="$W/target/release/gcompose" python3 tests/run_tests.py --airc "$A/build/bin/airc" \
-    --stdlib "$A/stdlib" --binary build/genesis-air --media "$MEDIA") > "$DIR/smoke.log" 2>&1; then status=0; else status=$?; fi
-  grep -E 'gcompose|BLOCKED|FAIL|Error|error' "$DIR/smoke.log" | tail -20
+  # run_tests.py's gcompose_smoke alone: probe, program preview and MP4 export through the worker.
+  if (cd "$G" && python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "tests"); import run_tests as t
+t.gcompose_smoke(Path(sys.argv[1]), Path("build/genesis-air"), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
+print("smoke passed")' "$A/build/bin/airc" "$A/stdlib" "$W/target/release/gcompose" "$MEDIA") > "$DIR/smoke.log" 2>&1
+  then status=0; else status=$?; fi
+  tail -20 "$DIR/smoke.log"
   [ "$status" -eq 0 ] || fail "smoke exited $status ($DIR/smoke.log)"
 fi
 

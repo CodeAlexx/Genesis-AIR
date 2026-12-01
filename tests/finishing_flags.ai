@@ -1,0 +1,87 @@
+// Finishing flags: parsing, validation and the worker argv they produce (src/finishing.ai).
+// Prints "finishing flags: N checks" or the first failing check and exits 1.
+module genesis.tests.finishing_flags
+import "../src/finishing.ai" as finishing
+
+fn check(ok: bool, what: str) -> bool effects {io.write} {
+  if not ok {
+    io.write("FAIL: ")
+    io.write(what)
+    io.write("\n")
+  }
+  ok
+}
+
+fn joined(argv: ref<array<string>>) -> string effects {alloc} {
+  var out: string = string.new()
+  var i: u64 = 0
+  loop {
+    if i >= array.len(argv) { break }
+    if i > 0 { string.append(out, " ") }
+    string.append(out, str.view(array.borrow(argv, i)))
+    i = i + 1
+  }
+  out
+}
+
+fn argv_of(args: array<string> own, hdr: bool) -> string effects {alloc} {
+  var a: array<string> = args
+  match finishing.parse_list(a) {
+    err(problem) => text_of(str.view(problem)),
+    ok(value) => {
+      var f: finishing.Finishing = value
+      var out: array<string> = []
+      finishing.worker_args(f, out, hdr)
+      joined(out)
+    },
+  }
+}
+
+fn text_of(value: str) -> string effects {alloc} { string.copy(value) }
+
+pub fn main(args: view<str>) -> i32 effects {alloc, io.write} {
+  var n: u64 = 0
+  let md: str = finishing.preset_p3_1000()
+  if not check(finishing.valid_master_display(md), "P3-D65 preset is valid") { return 1 }
+  n = n + 1
+  if not check(finishing.valid_master_display(finishing.preset_bt2020_4000()), "BT.2020 preset is valid") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_master_display("G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)"), "missing L refused") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_master_display("G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)x"), "trailing text refused") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_master_display("G(13250,-1)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"), "negative refused") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_master_display("B(7500,3000)G(13250,34500)R(34000,16000)WP(15635,16450)L(10000000,1)"), "wrong order refused") { return 1 }
+  n = n + 1
+  if not check(finishing.valid_max_cll("1000,400"), "max-cll valid") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_max_cll("1000"), "one value refused") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_max_cll("1000,4a0"), "non-digit refused") { return 1 }
+  n = n + 1
+  if not check(not finishing.valid_max_cll(",400"), "empty value refused") { return 1 }
+  n = n + 1
+  let full: string = argv_of(["--linear", "--master-display", string.copy(md), "--max-cll", "1000,400", "--light-report", "/x/l.txt"], true)
+  var want: string = string.copy("--linear --master-display ")
+  string.append(want, md)
+  string.append(want, " --max-cll 1000,400 --light-report /x/l.txt")
+  if not check(str.eq(str.view(full), str.view(want)), "HDR worker argv") { return 1 }
+  n = n + 1
+  let sdr: string = argv_of(["--linear", "--master-display", string.copy(md), "--max-cll", "1000,400"], false)
+  if not check(str.eq(str.view(sdr), "--linear"), "SDR exports carry no HDR metadata") { return 1 }
+  n = n + 1
+  let none: string = argv_of(["--hdr"], true)
+  if not check(str.eq(str.view(none), ""), "no flags, no argv") { return 1 }
+  n = n + 1
+  let bad: string = argv_of(["--max-cll", "1000"], true)
+  if not check(str.starts_with(str.view(bad), "[GA_HDR_METADATA]"), "malformed max-cll refused") { return 1 }
+  n = n + 1
+  let missing: string = argv_of(["--master-display"], true)
+  if not check(str.starts_with(str.view(missing), "[GA_HDR_METADATA]"), "missing value refused") { return 1 }
+  n = n + 1
+  io.write("finishing flags: ")
+  io.write(str.view(string.from_int(n)))
+  io.write(" checks\n")
+  0
+}
