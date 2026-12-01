@@ -452,6 +452,13 @@ def main():
         report = json.loads((Path(temporary) / "keyframe-controls-tests.json").read_text())["payload"]
         assert report["status"] == "pass", report
         print(f"  keyframe controls: {report['checks']} shared UI/controller checks")
+    with TemporaryDirectory(prefix="genesis-title-layout-") as temporary:
+        env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
+        done = run([airc, "run", HERE / "title_layout.ai", "--mode", "release", "--", temporary], env)
+        assert done.returncode == 0, done.stdout + done.stderr
+        report = json.loads((Path(temporary) / "title-layout-tests.json").read_text())["payload"]
+        assert report["status"] == "pass", report
+        print(f"  title layout: {report['checks']} shaping/bidi/typography checks")
     with TemporaryDirectory(prefix="genesis-track-automation-") as temporary:
         env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
         done = run([airc, "run", HERE / "track_automation.ai", "--mode", "release", "--provider", "hash.sha256=portable", "--", temporary], env)
