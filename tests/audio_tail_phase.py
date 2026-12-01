@@ -137,7 +137,8 @@ def run(worker, report_path):
                 define(rows)
                 cmd("NESTCOMMIT")
                 files = list(cache.glob("*-output.rf64"))
-                assert len(files) == 2
+                # The direct leaf cache is published as its neutral wrapper's output (one body).
+                assert len(files) == 1
                 errors = []
                 for f in files:
                     raw = f.read_bytes()

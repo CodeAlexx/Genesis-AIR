@@ -69,7 +69,8 @@ def guards(worker,root,summary):
      target.write_bytes(original);os.utime(target,ns=(stat.st_atime_ns,stat.st_mtime_ns));mix()
      # Actual tail retains the selected clip's scalar gain, and body-only peaks keep body geometry.
      define(rows(gain='.37'));p.command('NESTCOMMIT')
-     raw=next(cache.glob('*-0-output.rf64')).read_bytes();actual=np.frombuffer(raw,dtype='<f4',offset=data_offset(raw)).reshape(-1,2)
+     # The leaf cache is published as its neutral wrapper's accepted output (node 1).
+     raw=next(cache.glob('*-1-output.rf64')).read_bytes();actual=np.frombuffer(raw,dtype='<f4',offset=data_offset(raw)).reshape(-1,2)
      reference=subprocess.run([str(tool(worker,'ffmpeg')),'-v','error','-nostdin','-i',str(source),'-af','aformat=sample_fmts=flt,aecho=0.8:0.9:250:0.4,aformat=sample_fmts=flt','-f','f32le','pipe:1'],capture_output=True,timeout=30,creationflags=FLAGS)
      want=np.frombuffer(reference.stdout,dtype='<f4').reshape(-1,2)*np.float32(.37)
      assert len(actual)==len(want) and float(np.max(np.abs(actual-want)))<=2e-6
@@ -77,14 +78,14 @@ def guards(worker,root,summary):
      # Complete gain knots continue through the tail at their body-local offset.
      rs=rows(gain='.37');rs[0]+=' GAINKEYS:0:0,0,0.2,1/192000,120,0.8,1/216000,135,0.35,1'
      define(rs);p.command('NESTCOMMIT')
-     raw=next(cache.glob('*-0-output.rf64')).read_bytes();actual=np.frombuffer(raw,dtype='<f4',offset=data_offset(raw)).reshape(-1,2)
+     raw=next(cache.glob('*-1-output.rf64')).read_bytes();actual=np.frombuffer(raw,dtype='<f4',offset=data_offset(raw)).reshape(-1,2)
      envelope=np.interp(np.arange(len(actual)),[0,192000,216000],[.2,.8,.35]).astype(np.float32)*np.float32(.37)
      want=np.frombuffer(reference.stdout,dtype='<f4').reshape(-1,2)*envelope[:,None]
      keyed_error=float(np.max(np.abs(actual-want)));assert keyed_error<=2e-6
      report['checks'].append(dict(kind='gain keys continue at original body end',float_maximum_error=keyed_error))
      # A neutral authored tail graph reaches actual EOF at the authored endpoint.
      define(rows(chain='anull'));p.command('NESTCOMMIT')
-     raw=next(cache.glob('*-0-output.rf64')).read_bytes();assert (len(raw)-80)//8==192000
+     raw=next(cache.glob('*-1-output.rf64')).read_bytes();assert (len(raw)-80)//8==192000
      report['checks'].append(dict(kind='neutral static tail graph has zero actual EOF tail'))
      for chain,extra in [('loudnorm=I=-14,aecho=0.8:0.9:250:0.4',''),('aecho=0.8:0.9:250:0.4',' FADEKEYS:0:0:30:0,0,1,1:-')]:
       before=hashes();p.command('NESTBEGIN '+wire(cache));p.command(rows(chain=chain)[0]+extra,'GA_AUDIO_CONTEXT_TAIL');assert hashes()==before
@@ -161,7 +162,9 @@ def main():
                     ('moved',5*sr,2*sr,2*sr,True),('interior',0,0,2*sr,False)]:
                     definition=rows(chain,start,crop,body,tail)
                     define(p,cache,definition);p.command('NESTCOMMIT')
-                    raw=next(cache.glob('*-0-output.rf64')).read_bytes()
+                    # The leaf cache is published as the neutral wrapper's accepted output.
+                    outputs=list(cache.glob('*-output.rf64'));assert len(outputs)==1,outputs
+                    raw=outputs[0].read_bytes()
                     actual=np.frombuffer(raw,dtype='<f4',offset=data_offset(raw)).reshape(-1,2)
                     wanted=expected[crop:] if tail else expected[crop:crop+body]
                     assert len(actual)==len(wanted),(name,variant,len(actual),len(wanted))
