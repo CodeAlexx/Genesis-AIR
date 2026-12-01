@@ -23,6 +23,8 @@ Default placement rules from R23 are kept: the title anchors at X by its alignme
 of the first row start at Y, rows are 1.3 cap heights apart, and the panel spans a third of a cap
 above the capitals to under the descenders. Rendering is not byte-identical to R23: kerning and
 shaping move glyphs, and the 2 px drop shadow now scales with the canvas like the outline.
+This is an intended rendering change, accepted by the lead on 2026-12-01; the R19-R23 title
+receipts are kept with their original scope (docs/CONTROL_COVERAGE.md).
 
 ## Text controls
 
