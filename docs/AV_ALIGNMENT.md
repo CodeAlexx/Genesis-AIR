@@ -28,6 +28,13 @@ Per event: `video_error_frames` (flash vs scheduled frame), `audio_error_samples
 scheduled sample) and `av_error_samples` (beep minus flash, minus the schedule's own sub-sample
 placement; positive = sound late). A perfectly aligned file measures 0 on every event.
 
+`tests/av_alignment_export.py --binary build/genesis-air --worker <gcompose> --av-sync <av-sync>`
+builds linked V1/A1 projects from 30 and 30000/1001 fps sources (24 events each) and exports the
+lossless master and H.264/AAC MP4. Linux, 2026-11-30: every event of all eight exports was found;
+untrimmed exports measure 0 frames / 0 samples / 0 A/V samples; with both clips trimmed by seven
+frames the video moves -7 frames, the audio -11200 samples (30 fps) or -11211 samples (29.97 fps,
+where seven frames are 11211.2 samples) and the A/V error is 0.0 and 0.2 samples.
+
 ## 2. Native playback trace
 
 `GENESIS_WINDOW_PROFILE=trace.tsv Genesis-AIR.exe open sync.air`, play from the start through

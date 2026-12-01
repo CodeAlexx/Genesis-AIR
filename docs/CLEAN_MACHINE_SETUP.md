@@ -18,10 +18,15 @@ with `--stage`. Logs, pins (`pins.txt`), the AIR compiler cache (`cache/`) and t
 (`~/.cargo/registry`, the `cc` and `pkg-config` crates). Missing tools are listed with the
 Debian/Ubuntu package names before anything is cloned.
 
-Proof on 2026-11-30 (lane G): fresh clones into an empty `~/genesis-work/G/clean-setup`; see the
-lane report for the exact commits, timings and test counts. The test stage runs without a worker
-(`GENESIS_GCOMPOSE` unset), matching the baseline in which the real-media gates report BLOCKED;
-`--stage smoke` covers the worker separately because it needs an OpenCL device.
+Proof on 2026-11-30 (lane G, Ubuntu with GCC 15.2, CMake 4.2.3, Ninja 1.13.2, Rust 1.93.1, FFmpeg
+8.0.1): fresh clones into an empty `~/genesis-work/G/clean-setup` of Genesis AIR f38dcb8, AIR
+c99cdc9ab (the then-pinned genesis-sdk commit) and the worker 5e26dc2 + patch (clone 53 s); airc
+95 objects in 2 min 26 s (`-j4`); worker 20 s; Genesis 63 s; `run_tests.py` 6 min 41 s with the
+same 18 passing gates and 1 BLOCKED (no worker) as the lane A baseline; `--stage smoke` with a
+3-second H.264/AAC clip: 90 frames probed, program preview, 24-frame MP4 and waveform written, no
+worker left behind. HOME-level caches used: only `~/.cargo/registry`; no ccache/sccache. The test
+stage runs without a worker (`GENESIS_GCOMPOSE` unset); `--stage smoke` needs an OpenCL device.
+Once air-sdk.conf pins AIR main, the same script clones main at that commit (it reads the pin).
 
 ## Windows: checklist (UNVERIFIED: written on Linux, not yet run on a clean Windows machine)
 

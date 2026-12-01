@@ -58,6 +58,19 @@ the ITU-R BT.2390 EETF for a metadata-driven preview; switching the preview is a
 
 ## Proof
 
+Linux, 2026-11-30, candidate worker (logs in lane G's `logs/hdr_finishing_run3.log`): 55 checks
+pass. PQ decode: all 877 nominal codes within 1/65535 (before the zscale change: 252/65535, 940 ->
+65283). HLG into PQ: eight patches within 2/65535 of PQ(HLG EOTF). Crossfade 1004 -> 0.99 cd/m2:
+encoded and linear modes within 1/65535 of their formulas at every frame (w = 0.5: 29551 encoded,
+44376 linear; the two models differ by 14825); 50 % opacity likewise; SDR linear crossfade within
+0.46/65535 of gamma-2.4 mixing. Metadata exact in MKV (stream) and MP4 (HEVC SEI; before the CRF
+fix the MP4 had none). Measured content light 1004.2097 cd/m2 = the decoded master's value. HLG
+masters: HLG sources exact, PQ greys <= 1000 cd/m2 within 6.1/65535 of OETF((L/1000)^(1/1.2)),
+SDR white = 41262 (expected 41262.2), HLG linear crossfade within 0.42/65535. Existing gates with
+the candidate worker: transition_clips (51 preview/master/formula comparisons), precision_media
+and pro_media pass; real_media stops at its 2x speed export frame count (see the lane report for
+the control run with the unchanged worker).
+
 `tests/hdr_finishing.py --binary build/genesis-air --worker <gcompose>` (needs an OpenCL device):
 PQ decode of every nominal 10-bit code, HLG grey patches into the PQ master, crossfade and 50 %
 opacity in encoded and linear modes against an independent f64 BT.2100 reference
