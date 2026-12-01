@@ -1800,3 +1800,56 @@ pass: every feathered point has a ramp of 32 codes per 9 pixels, so no point is
 comparable at monitor scale; Feather keeps its master/preview harness receipts.
 Screens: `interactive-f3/screens/*.png` (viewed: rotate, vignette, mask invert, crop
 and the seam). This is a Linux X11 pass; the Windows Direct2D window needs its own.
+
+## One picture conversion for preview and export (integration, 2026-12-01)
+
+Lead decision (2026-12-01): preview and export use the same picture conversion, the exact one lane G
+introduced for exports, and that conversion also performs the resize. In the worker
+(`gcompose/csrc/fpx_decode.c`, `fpx_exact_frame`) every decoded picture is converted to 16-bit RGB AND
+resized to the requested picture size in one zscale (zimg) call:
+
+`zscale=w=DW:h=DH:f=bicubic:param_a=0:param_b=0.6:min=MATRIX:rin=RANGE:m=gbr:r=full,format=gbrp16le`
+
+- Matrix and range follow swscale's reading of untagged input (BT.601 matrix, limited range unless tagged
+  full; RGB input keeps its values); 8-bit full-range values expand exactly to 16 bits (v * 257).
+- One resampling filter, bicubic with b = 0, c = 0.6 (the kernel of swscale's `SWS_BICUBIC` that resized
+  before), for the resize and, because zscale uses one filter for both, for 4:2:0 / 4:2:2 chroma
+  upsampling; chroma siting is zimg's (the stream's chroma location, left when untagged).
+- Odd subsampled sizes, which zscale refuses, are first upsampled to 16-bit RGB at their own size
+  (bilinear, accurate rounding).
+- Callers: the program monitor and export picture paths (FP32 and native RGBA64), every RGBA8 decode
+  helper (letterbox, native, scaled, sequential: the 16-bit result rounded as round(v * 255 / 65535)),
+  and the first step of the SDR-into-HDR chain. Linux Vulkan pictures enter after their NV12/P010 split;
+  Windows D3D11 NV12/P010 pictures are rearranged to planar by FFmpeg's automatic format step, which is
+  lossless (framemd5 round trips). The HDR-to-SDR tone-mapping chain keeps its own resize (Windows GPU
+  preview parity) and the HDR-to-HDR chains are still resized afterwards by swscale; both are the same
+  for preview and export.
+
+Intended changes (accepted by the lead): scaled masters are resampled by zimg instead of swscale, and
+4:2:0 chroma is interpolated bicubic instead of zimg's bilinear default, also at the source size. Gate
+readbacks that assumed swscale math were recomputed from the exact formula (below), never from output: `title_complex_scripts.py` read the
+16-bit master through ffmpeg's rgb24 conversion, which reads 140 * 257 as 141, so its background no
+longer equalled BG; it now reads the master at 16 bits and rounds round(v * 255 / 65535), for which the
+expected background is BG = (80, 110, 140) by the formula (a worker that still expands as v * 256
+fails the gradient case: control). Speed: lane B's `job_hwplay.sh` measurement (profile-playback,
+`playback_timing.py --private-sink`, Xvfb, 10 s; 1080p 20 s) on sources regenerated with
+`tests/long_media/make_source.sh`; byte proof: lane B's `lftest/paths_full.c` on this `fpx_decode.c`.
+
+Measured on Linux (combined app, worker `075a9aa`; evidence `~/genesis-work/I/evidence`):
+
+| Check | Before (worker 9576f15) | After (worker 075a9aa) |
+|---|---|---|
+| Whole 4K59.94 preview, pictures/s (lane B: 41.3-41.5) | 41.82, 42.48 | 45.51, 45.74 |
+| Compound 4K preview (lane B: 26.0-26.7) | 25.34, 25.73 | 29.13, 29.60 |
+| Multitrack 4K PiP preview (lane B: 26.7-26.9) | 26.05, 26.20 | 29.27, 29.45 |
+| Whole 1080p60, 20 s: pictures/s, skipped, late (lane B: 60.0, 0, 0) | 59.98, 0, 0 | 60.00, 0, 0 |
+| 300-frame 4K59.94 export into 1920x1080 | 17.08 s, 16.97 s | 7.88 s, 7.85 s (300/300 barcodes) |
+| Vulkan vs software decode, every picture of the 5 decode paths | - | 1080p60 5 x 330, 4K59.94 5 x 98, VFR 5 x 230: 0 differ; selected pictures 0 wrong |
+| `base_side_transitions.py --previews` | rotated dissolve preview 4 levels from master (limit 2) | 33 cases, 27 previews, masters within 1 of the reference |
+| `compound_stabilize.py` preview vs export | 1.81 px (limit 1.0) | 0.47 px (lane D before lane G: 0.45) |
+| `stabilize_media.py` preview vs export | 1.85 px (limit 1.0) | 0.75 px (lane F: 0.63); perspective jitter 0.542 px, limit 0.6 |
+| `title_complex_scripts.py` | gradient fails | 27 cases |
+
+Before the resize moved into zimg (worker `abb4b96`: exact conversion at the source size, then swscale
+downscaling the 4K 16-bit RGB picture) the 4K previews ran at 21.2, 13.9 and 13.7 pictures/s: the
+swscale RGB16 downscale cost 63 ms per 4K picture against 17 ms for the earlier YUV path.

@@ -739,7 +739,7 @@ index 4b33e4a..d1e2452 100644
 +    return copied;
 +}
 diff --git a/gcompose/csrc/fpx_decode.c b/gcompose/csrc/fpx_decode.c
-index 8674e4c..0ce91e4 100644
+index 8674e4c..e098c2a 100644
 --- a/gcompose/csrc/fpx_decode.c
 +++ b/gcompose/csrc/fpx_decode.c
 @@ -11,8 +11,39 @@
@@ -812,7 +812,7 @@ index 8674e4c..0ce91e4 100644
      int width, height;
      AVRational time_base;
      AVRational frame_rate;
-@@ -36,8 +88,284 @@ typedef struct {
+@@ -36,8 +88,415 @@ typedef struct {
      // forward from a stale position.
      int64_t cur_pts;
      int have_pos;
@@ -829,6 +829,16 @@ index 8674e4c..0ce91e4 100644
 +    int split_hw;
 +    enum AVPixelFormat split_format;
 +    int split_warned;
++    /* The one picture conversion (fpx_exact_frame): its filter graph, keyed on the input picture. */
++    AVFilterGraph* exact_graph;
++    AVFilterContext *exact_src, *exact_sink;
++    AVFrame* exact_out;
++    int exact_format, exact_width, exact_height, exact_space, exact_range, exact_dw, exact_dh;
++    int hi_iw, hi_ih, hi_ifmt;   // input picture of the cached sws_hi
++    /* RGBA8 paths: 16-bit picture of the shared conversion before the 8-bit rounding. */
++    uint16_t* rgba8_wide;
++    size_t rgba8_capacity;
++    int rgba_w, rgba_h;          // native RGBA8 scaler (fpx_decode_frame_rgba / next_rgba) size
  } FpxCtx;
  
 +#ifdef _WIN32
@@ -1057,15 +1067,136 @@ index 8674e4c..0ce91e4 100644
 +    if (getenv("GENESIS_MEDIA_PROFILE")) fprintf(stderr, "[gcompose] decode transfer_us=%lld\n",
 +        (long long)(av_gettime_relative()-started));
 +    if (c->cpu_format != c->frame->format) {
++        // The RGBA8 scalers read the shared conversion's 16-bit RGB (fpx_exact_rgba8), which they
++        // recreate on demand; a new decoded format only drops them.
 +        c->cpu_format = c->frame->format;
 +        if (c->sws) sws_freeContext(c->sws);
-+        c->sws = sws_getContext(c->width, c->height, c->cpu_format,
-+            c->width, c->height, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
++        c->sws = NULL;
 +        if (c->sws2) sws_freeContext(c->sws2);
-+        c->sws2 = c->sw > 0 && c->sh > 0 ? sws_getContext(c->width, c->height,
-+            c->cpu_format, c->sw, c->sh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL) : NULL;
++        c->sws2 = NULL;
 +        if (c->sws_lb) sws_freeContext(c->sws_lb);
 +        c->sws_lb = NULL;
++    }
++    return 0;
++}
++
++/* ---- The one picture conversion ------------------------------------------------------------
++ * Every decode path (program preview, export, the RGBA8 helpers; software decode, Linux Vulkan
++ * decode after fpx_split_planar, Windows D3D11 after its transfer) converts a decoded picture to
++ * RGB AND resizes it to the requested picture size in one zscale (zimg) call, fpx_exact_frame:
++ *   - matrix and range with swscale's interpretation of untagged input (BT.601 matrix, limited
++ *     range unless tagged full; RGB input keeps its values), 8-bit full-range values expanded
++ *     exactly to 16 bits (v * 257) (lane G 5ae3b9e);
++ *   - one resampling filter for the resize and for 4:2:0 / 4:2:2 chroma upsampling (zscale uses
++ *     the same filter for both): bicubic with b = 0, c = 0.6 (FPX_RESIZE), the kernel swscale's
++ *     SWS_BICUBIC used before; zimg's chroma siting (the stream's chroma location, left if untagged).
++ * Odd subsampled sizes, which zscale refuses, are first upsampled to 16-bit RGB at their own size
++ * (bilinear, accurate rounding) keeping every visible row and column. Preview and export call the
++ * same function with the same parameters, so they agree. */
++#define FPX_RESIZE "f=bicubic:param_a=0:param_b=0.6"
++static int fpx_odd_chroma(const AVFrame* frame) {
++    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(frame->format);
++    return d && ((frame->width & ((1 << d->log2_chroma_w)-1)) || (frame->height & ((1 << d->log2_chroma_h)-1)));
++}
++
++// The conversion text for a dw x dh result.
++static void fpx_exact_chain(FpxCtx* c, const AVFrame* frame, int dw, int dh, char* out, size_t size) {
++    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(frame->format);
++    int rgb_input = fpx_odd_chroma(frame) || (d && (d->flags & AV_PIX_FMT_FLAG_RGB));
++    int spc = frame->colorspace == AVCOL_SPC_UNSPECIFIED ? c->dec->colorspace : frame->colorspace;
++    const char* matrix = rgb_input ? "gbr" : spc == AVCOL_SPC_BT709 ? "709" :
++        spc == AVCOL_SPC_BT2020_NCL ? "2020_ncl" : spc == AVCOL_SPC_BT2020_CL ? "2020_cl" :
++        spc == AVCOL_SPC_SMPTE240M ? "240m" : "470bg";
++    const char* range = rgb_input || frame->color_range == AVCOL_RANGE_JPEG ? "full" : "limited";
++    snprintf(out, size, "zscale=w=%d:h=%d:" FPX_RESIZE ":min=%s:rin=%s:m=gbr:r=full,format=gbrp16le",
++        dw, dh, matrix, range);
++}
++
++static void fpx_exact_clear(FpxCtx* c) {
++    if (c->exact_out) av_frame_free(&c->exact_out);
++    if (c->exact_graph) avfilter_graph_free(&c->exact_graph);
++    c->exact_src = c->exact_sink = NULL;
++}
++
++// Planar 16-bit RGB of c->frame at dw x dh (c->frame itself when it already is exactly that).
++// NULL on failure.
++static AVFrame* fpx_exact_frame(FpxCtx* c, int dw, int dh) {
++    AVFrame* frame = c->frame;
++    if (frame->format == AV_PIX_FMT_GBRP16LE && frame->width == dw && frame->height == dh) return frame;
++    if (c->exact_graph && (c->exact_format != frame->format || c->exact_width != frame->width ||
++        c->exact_height != frame->height || c->exact_space != (int)frame->colorspace ||
++        c->exact_range != (int)frame->color_range || c->exact_dw != dw || c->exact_dh != dh)) fpx_exact_clear(c);
++    if (!c->exact_graph) {
++        AVFilterGraph* graph = avfilter_graph_alloc();
++        if (!graph) return NULL;
++        int cpus = av_cpu_count();
++        graph->nb_threads = cpus < 1 ? 1 : cpus > 8 ? 8 : cpus;
++        char args[256];
++        snprintf(args, sizeof(args), "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=1/1:colorspace=%d:range=%d",
++            frame->width, frame->height, frame->format, c->time_base.num, c->time_base.den, frame->colorspace, frame->color_range);
++        AVFilterContext *source = NULL, *sink = NULL;
++        if (avfilter_graph_create_filter(&source, avfilter_get_by_name("buffer"), "in", args, NULL, graph) < 0 ||
++            avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", NULL, NULL, graph) < 0) {
++            avfilter_graph_free(&graph); return NULL;
++        }
++        char exact[200], chain[360];
++        fpx_exact_chain(c, frame, dw, dh, exact, sizeof(exact));
++        snprintf(chain, sizeof(chain), "%s%s",
++            fpx_odd_chroma(frame) ? "scale=flags=bilinear+accurate_rnd,format=gbrp16le," : "", exact);
++        AVFilterInOut *outputs = avfilter_inout_alloc(), *inputs = avfilter_inout_alloc();
++        if (!outputs || !inputs) { avfilter_inout_free(&outputs); avfilter_inout_free(&inputs); avfilter_graph_free(&graph); return NULL; }
++        outputs->name = av_strdup("in"); outputs->filter_ctx = source; outputs->pad_idx = 0;
++        inputs->name = av_strdup("out"); inputs->filter_ctx = sink; inputs->pad_idx = 0;
++        int result = avfilter_graph_parse_ptr(graph, chain, &inputs, &outputs, NULL);
++        avfilter_inout_free(&inputs); avfilter_inout_free(&outputs);
++        if (result < 0 || avfilter_graph_config(graph, NULL) < 0) { avfilter_graph_free(&graph); return NULL; }
++        c->exact_graph = graph; c->exact_src = source; c->exact_sink = sink;
++        c->exact_format = frame->format; c->exact_width = frame->width; c->exact_height = frame->height;
++        c->exact_space = frame->colorspace; c->exact_range = frame->color_range;
++        c->exact_dw = dw; c->exact_dh = dh;
++        c->exact_out = av_frame_alloc();
++        if (!c->exact_out) { fpx_exact_clear(c); return NULL; }
++    }
++    av_frame_unref(c->exact_out);
++    if (av_buffersrc_add_frame_flags(c->exact_src, frame, AV_BUFFERSRC_FLAG_KEEP_REF) < 0 ||
++        av_buffersink_get_frame(c->exact_sink, c->exact_out) < 0) return NULL;
++    return c->exact_out;
++}
++
++/* RGBA8 from the shared conversion: fpx_exact_frame at dw x dh, packed to RGBA64 (swscale at the
++ * same size: a copy), then each sample rounded to 8 bits, round(v * 255 / 65535), so an exact
++ * v * 257 expansion returns v. The picture is written at `out` with rows `stride` pixels apart.
++ * `*ctx` / (`*cw`, `*ch`) cache the packer for one output size. */
++static int fpx_exact_rgba8(FpxCtx* c, struct SwsContext** ctx, int* cw, int* ch,
++                           unsigned char* out, int stride, int dw, int dh) {
++    AVFrame* frame = fpx_exact_frame(c, dw, dh);
++    if (!frame) {
++        fprintf(stderr, "[GA_COLOR_CONVERSION] picture conversion failed fmt=%d matrix=%d range=%d\n",
++            c->frame->format, c->frame->colorspace, c->frame->color_range);
++        return -6;
++    }
++    if (!*ctx || *cw != dw || *ch != dh) {
++        if (*ctx) sws_freeContext(*ctx);
++        *ctx = sws_getContext(frame->width, frame->height, frame->format,
++            dw, dh, AV_PIX_FMT_RGBA64LE, SWS_BICUBIC | SWS_ACCURATE_RND, NULL, NULL, NULL);
++        *cw = dw; *ch = dh;
++    }
++    if (!*ctx) return -4;
++    size_t required = (size_t)dw * dh * 8;
++    if (c->rgba8_capacity < required) {
++        void* resized = av_realloc(c->rgba8_wide, required);
++        if (!resized) return -5;
++        c->rgba8_wide = (uint16_t*)resized;
++        c->rgba8_capacity = required;
++    }
++    uint8_t* dst[4] = {(uint8_t*)c->rgba8_wide, NULL, NULL, NULL};
++    int lines[4] = {dw * 8, 0, 0, 0};
++    if (sws_scale(*ctx, (const uint8_t* const*)frame->data, frame->linesize, 0, frame->height, dst, lines) != dh)
++        return -4;
++    for (int y = 0; y < dh; ++y) {
++        const uint16_t* s = c->rgba8_wide + (size_t)y * dw * 4;
++        unsigned char* d = out + (size_t)y * stride * 4;
++        for (int i = 0; i < dw * 4; ++i) d[i] = (unsigned char)(((uint32_t)s[i] * 255u + 32767u) / 65535u);
 +    }
 +    return 0;
 +}
@@ -1097,7 +1228,7 @@ index 8674e4c..0ce91e4 100644
  void* fpx_open(const char* path) {
      FpxCtx* c = (FpxCtx*)calloc(1, sizeof(FpxCtx));
      if (!c) return NULL;
-@@ -49,21 +377,142 @@ void* fpx_open(const char* path) {
+@@ -49,21 +508,142 @@ void* fpx_open(const char* path) {
      c->vindex = idx;
      AVStream* st = c->fmt->streams[idx];
      c->dec = avcodec_alloc_context3(codec);
@@ -1243,7 +1374,7 @@ index 8674e4c..0ce91e4 100644
  int fpx_width(void* h)  { return h ? ((FpxCtx*)h)->width  : 0; }
  int fpx_height(void* h) { return h ? ((FpxCtx*)h)->height : 0; }
  
-@@ -73,9 +522,18 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -73,9 +653,15 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      if (!h || !out) return -1;
      FpxCtx* c = (FpxCtx*)h;
      if (out_size < c->width * c->height * 4) return -2;
@@ -1251,10 +1382,7 @@ index 8674e4c..0ce91e4 100644
 +        int selected = fpx_vfr_select(c, frame_index);
 +        if (selected < 0) return selected;
 +        if (fpx_cpu_frame(c) < 0) { c->have_pos = 0; return -4; }
-+        uint8_t* dst[4] = { out, NULL, NULL, NULL };
-+        int dstln[4] = { c->width * 4, 0, 0, 0 };
-+        sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize, 0, c->height, dst, dstln);
-+        return 0;
++        return fpx_exact_rgba8(c, &c->sws, &c->rgba_w, &c->rgba_h, out, c->width, c->width, c->height);
 +    }
  
      // target PTS in stream time_base = frame_index * (1/frame_rate) / time_base
@@ -1263,7 +1391,7 @@ index 8674e4c..0ce91e4 100644
      // seek to keyframe at or before target, then decode forward (scrubbing path)
      if (av_seek_frame(c->fmt, c->vindex, target, AVSEEK_FLAG_BACKWARD) < 0) return -3;
      avcodec_flush_buffers(c->dec);
-@@ -85,7 +543,7 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -85,14 +671,11 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1271,8 +1399,17 @@ index 8674e4c..0ce91e4 100644
 +                while (fpx_receive(c) == 0) {
                      int64_t pts = c->frame->best_effort_timestamp;
                      if (pts == AV_NOPTS_VALUE || pts >= target) {
-                         uint8_t* dst[4] = { out, NULL, NULL, NULL };
-@@ -107,7 +565,7 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+-                        uint8_t* dst[4] = { out, NULL, NULL, NULL };
+-                        int dstln[4] = { c->width * 4, 0, 0, 0 };
+-                        sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-                                  0, c->height, dst, dstln);
+-                        got = 0;
++                        got = fpx_exact_rgba8(c, &c->sws, &c->rgba_w, &c->rgba_h, out, c->width, c->width, c->height);
++                        if (got < 0) { av_packet_unref(c->pkt); return got; }
+                         break;
+                     }
+                 }
+@@ -107,14 +690,10 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      // remaining frames and take the first at/after target. Mirrors ffmpeg's end-of-stream drain.
      if (got != 0) {
          avcodec_send_packet(c->dec, NULL);
@@ -1280,38 +1417,29 @@ index 8674e4c..0ce91e4 100644
 +        while (fpx_receive(c) == 0) {
              int64_t pts = c->frame->best_effort_timestamp;
              if (pts == AV_NOPTS_VALUE || pts >= target) {
-                 uint8_t* dst[4] = { out, NULL, NULL, NULL };
-@@ -127,14 +585,33 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+-                uint8_t* dst[4] = { out, NULL, NULL, NULL };
+-                int dstln[4] = { c->width * 4, 0, 0, 0 };
+-                sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-                          0, c->height, dst, dstln);
+-                got = 0;
++                got = fpx_exact_rgba8(c, &c->sws, &c->rgba_w, &c->rgba_h, out, c->width, c->width, c->height);
+                 break;
+             }
+         }
+@@ -127,14 +706,13 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
  int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow, int oh) {
      if (!h || !out || ow <= 0 || oh <= 0) return -1;
      FpxCtx* c = (FpxCtx*)h;
+-    if (!c->sws2 || c->sw != ow || c->sh != oh) {
+-        if (c->sws2) sws_freeContext(c->sws2);
+-        c->sws2 = sws_getContext(c->width, c->height, c->dec->pix_fmt,
+-                                 ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
+-        c->sw = ow; c->sh = oh;
 +    if (c->vfr) { /* variable-rate: the same picture selection as the letterbox path */
 +        int selected = fpx_vfr_select(c, frame_index);
 +        if (selected < 0) return selected;
 +        if (fpx_cpu_frame(c) < 0) { c->have_pos = 0; return -4; }
-+        if (!c->sws2 || c->sw != ow || c->sh != oh) {
-+            if (c->sws2) sws_freeContext(c->sws2);
-+            c->sws2 = sws_getContext(c->width, c->height, c->cpu_format,
-+                                     ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
-+            c->sw = ow; c->sh = oh;
-+        }
-+        if (!c->sws2) return -4;
-+        uint8_t* dst[4] = { out, NULL, NULL, NULL };
-+        int dstln[4] = { ow * 4, 0, 0, 0 };
-+        sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize, 0, c->height, dst, dstln);
-+        return 0;
-+    }
-     if (!c->sws2 || c->sw != ow || c->sh != oh) {
-         if (c->sws2) sws_freeContext(c->sws2);
--        c->sws2 = sws_getContext(c->width, c->height, c->dec->pix_fmt,
--                                 ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
-+        c->sws2 = NULL;
-         c->sw = ow; c->sh = oh;
-+        /* Before the first decode the pixel format is unknown; fpx_cpu_frame creates the scaler
-+         * for (sw, sh) once it is (creating it with no format aborted inside swscale). */
-+        if (c->cpu_format != AV_PIX_FMT_NONE)
-+            c->sws2 = sws_getContext(c->width, c->height, c->cpu_format,
-+                                     ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
++        return fpx_exact_rgba8(c, &c->sws2, &c->sw, &c->sh, out, ow, ow, oh);
      }
 -    if (!c->sws2) return -4;
 -    int64_t target = av_rescale_q(frame_index, av_inv_q(c->frame_rate), c->time_base);
@@ -1319,7 +1447,7 @@ index 8674e4c..0ce91e4 100644
      if (av_seek_frame(c->fmt, c->vindex, target, AVSEEK_FLAG_BACKWARD) < 0) return -3;
      avcodec_flush_buffers(c->dec);
      c->have_pos = 0; // sibling seek invalidates the _letterbox forward-decode position
-@@ -142,9 +619,10 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+@@ -142,14 +720,12 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1327,11 +1455,18 @@ index 8674e4c..0ce91e4 100644
 +                while (fpx_receive(c) == 0) {
                      int64_t pts = c->frame->best_effort_timestamp;
                      if (pts == AV_NOPTS_VALUE || pts >= target) {
-+                        if (!c->sws2) return -4;
-                         uint8_t* dst[4] = { out, NULL, NULL, NULL };
-                         int dstln[4] = { ow * 4, 0, 0, 0 };
-                         sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
-@@ -161,9 +639,10 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+-                        uint8_t* dst[4] = { out, NULL, NULL, NULL };
+-                        int dstln[4] = { ow * 4, 0, 0, 0 };
+-                        sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-                                  0, c->height, dst, dstln);
+-                        got = 0; break;
++                        got = fpx_exact_rgba8(c, &c->sws2, &c->sw, &c->sh, out, ow, ow, oh);
++                        if (got < 0) { av_packet_unref(c->pkt); return got; }
++                        break;
+                     }
+                 }
+             }
+@@ -161,14 +737,11 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
      // last ~GOP of a clip decodes instead of returning black.
      if (got != 0) {
          avcodec_send_packet(c->dec, NULL);
@@ -1339,41 +1474,65 @@ index 8674e4c..0ce91e4 100644
 +        while (fpx_receive(c) == 0) {
              int64_t pts = c->frame->best_effort_timestamp;
              if (pts == AV_NOPTS_VALUE || pts >= target) {
-+                if (!c->sws2) return -4;
-                 uint8_t* dst[4] = { out, NULL, NULL, NULL };
-                 int dstln[4] = { ow * 4, 0, 0, 0 };
-                 sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
-@@ -182,7 +661,7 @@ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
-     FpxCtx* c = (FpxCtx*)h;
-     if (!c->sws2 || c->sw != ow || c->sh != oh) {
-         if (c->sws2) sws_freeContext(c->sws2);
--        c->sws2 = sws_getContext(c->width, c->height, c->dec->pix_fmt,
-+        c->sws2 = sws_getContext(c->width, c->height, c->cpu_format,
-                                  ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
-         c->sw = ow; c->sh = oh;
+-                uint8_t* dst[4] = { out, NULL, NULL, NULL };
+-                int dstln[4] = { ow * 4, 0, 0, 0 };
+-                sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-                          0, c->height, dst, dstln);
+-                got = 0; break;
++                got = fpx_exact_rgba8(c, &c->sws2, &c->sw, &c->sh, out, ow, ow, oh);
++                break;
+             }
+         }
      }
-@@ -191,7 +670,7 @@ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
+@@ -180,23 +753,14 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+ int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
+     if (!h || !out || ow <= 0 || oh <= 0) return -1;
+     FpxCtx* c = (FpxCtx*)h;
+-    if (!c->sws2 || c->sw != ow || c->sh != oh) {
+-        if (c->sws2) sws_freeContext(c->sws2);
+-        c->sws2 = sws_getContext(c->width, c->height, c->dec->pix_fmt,
+-                                 ow, oh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
+-        c->sw = ow; c->sh = oh;
+-    }
+-    if (!c->sws2) return -4;
+     int got = -1;
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
 -                while (avcodec_receive_frame(c->dec, c->frame) == 0) {
+-                    uint8_t* dst[4] = { out, NULL, NULL, NULL };
+-                    int dstln[4] = { ow * 4, 0, 0, 0 };
+-                    sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-                              0, c->height, dst, dstln);
+-                    got = 0; break;
 +                while (fpx_receive(c) == 0) {
-                     uint8_t* dst[4] = { out, NULL, NULL, NULL };
-                     int dstln[4] = { ow * 4, 0, 0, 0 };
-                     sws_scale(c->sws2, (const uint8_t* const*)c->frame->data, c->frame->linesize,
-@@ -222,7 +701,7 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
++                    got = fpx_exact_rgba8(c, &c->sws2, &c->sw, &c->sh, out, ow, ow, oh);
++                    if (got < 0) { av_packet_unref(c->pkt); return got; }
++                    break;
+                 }
+             }
+         }
+@@ -220,23 +784,239 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+     if (dh < 2) dh = 2;
+     dw &= ~1; dh &= ~1;
      int ox = (ow - dw) / 2, oy = (oh - dh) / 2;
-     if (!c->sws_lb || c->lb_dw != dw || c->lb_dh != dh) {
-         if (c->sws_lb) sws_freeContext(c->sws_lb);
+-    if (!c->sws_lb || c->lb_dw != dw || c->lb_dh != dh) {
+-        if (c->sws_lb) sws_freeContext(c->sws_lb);
 -        c->sws_lb = sws_getContext(c->width, c->height, c->dec->pix_fmt,
-+        c->sws_lb = sws_getContext(c->width, c->height, c->cpu_format,
-                                    dw, dh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
-         c->lb_dw = dw; c->lb_dh = dh;
+-                                   dw, dh, AV_PIX_FMT_RGBA, SWS_BICUBIC, NULL, NULL, NULL);
+-        c->lb_dw = dw; c->lb_dh = dh;
+-    }
+-    if (!c->sws_lb) return -4;
+     for (long i = 0; i < (long)ow * oh; i++) {                // opaque-black background
+         out[i*4] = 0; out[i*4+1] = 0; out[i*4+2] = 0; out[i*4+3] = 255;
      }
-@@ -237,6 +716,247 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
-     return 0;
- }
- 
+-    uint8_t* dst[4] = { out + ((long)oy * ow + ox) * 4, NULL, NULL, NULL };
+-    int dstln[4] = { ow * 4, 0, 0, 0 };
+-    sws_scale(c->sws_lb, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-              0, c->height, dst, dstln);
++    return fpx_exact_rgba8(c, &c->sws_lb, &c->lb_dw, &c->lb_dh, out + ((long)oy * ow + ox) * 4, ow, dw, dh);
++}
++
 +// Normalize HDR and SDR sources into the chosen output-referred working space.
 +// The display worker uses Rec.709 SDR; explicit HDR export workers use BT.2020 PQ.
 +// zscale and tonemap run through linear FP32 before the final 16-bit RGB conversion.
@@ -1384,9 +1543,9 @@ index 8674e4c..0ce91e4 100644
 +    int hdr = transfer == AVCOL_TRC_SMPTE2084 || transfer == AVCOL_TRC_ARIB_STD_B67;
 +    int identity = (!working_hdr && !hdr) || (frame->color_primaries == AVCOL_PRI_BT2020 &&
 +        ((working_hdr == 1 && transfer == AVCOL_TRC_SMPTE2084) || (working_hdr == 2 && transfer == AVCOL_TRC_ARIB_STD_B67)));
-+    // Exports (reference colour) need exact 16-bit RGB even when the transfer is unchanged;
-+    // a frame that is already 16-bit planar RGB needs no conversion.
-+    if (identity && (preview_enabled || frame->format == AV_PIX_FMT_GBRP16LE)) return frame;
++    // An unchanged transfer needs only the shared picture conversion (with the resize), in preview
++    // and export alike.
++    if (identity) return fpx_exact_frame(c, dw, dh);
 +    if (c->color_graph && (c->color_width != dw || c->color_height != dh)) {
 +        av_frame_free(&c->color_frame); avfilter_graph_free(&c->color_graph);
 +    }
@@ -1410,26 +1569,11 @@ index 8674e4c..0ce91e4 100644
 +        }
 +        const char* chain;
 +        char sdr_chain[640];
-+        // Matrix and range only, with swscale's interpretation of untagged input: BT.601
-+        // matrix, limited range unless tagged full; RGB input keeps its values.
-+        char exact[160];
-+        {
-+            const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(frame->format);
-+            // Odd subsampled sizes are first upsampled to 16-bit RGB below (zscale refuses them).
-+            int odd = d && ((frame->width & ((1 << d->log2_chroma_w)-1)) || (frame->height & ((1 << d->log2_chroma_h)-1)));
-+            int rgb_input = odd || (d && (d->flags & AV_PIX_FMT_FLAG_RGB));
-+            int spc = frame->colorspace == AVCOL_SPC_UNSPECIFIED ? c->dec->colorspace : frame->colorspace;
-+            const char* matrix = rgb_input ? "gbr" : spc == AVCOL_SPC_BT709 ? "709" :
-+                spc == AVCOL_SPC_BT2020_NCL ? "2020_ncl" : spc == AVCOL_SPC_BT2020_CL ? "2020_cl" :
-+                spc == AVCOL_SPC_SMPTE240M ? "240m" : "470bg";
-+            const char* range = rgb_input || frame->color_range == AVCOL_RANGE_JPEG ? "full" : "limited";
-+            snprintf(exact, sizeof(exact), "zscale=min=%s:rin=%s:m=gbr:r=full,format=gbrp16le", matrix, range);
-+        }
++        // The shared picture conversion (fpx_exact_chain, with the resize) starts the SDR-into-HDR chain.
++        char exact[200];
++        fpx_exact_chain(c, frame, dw, dh, exact, sizeof(exact));
 +        const char* target = working_hdr == 2 ? "arib-std-b67" : "smpte2084";
-+        if (identity) {
-+            chain = exact;
-+        }
-+        else if (!working_hdr) {
++        if (!working_hdr) {
 +            // Preview resolves HDR at the requested picture size. Native-size exports
 +            // still process native dimensions, while a monitor avoids 4K FP32 intermediates.
 +            snprintf(sdr_chain, sizeof(sdr_chain), "zscale=w=%d:h=%d:transfer=linear:npl=100,format=gbrpf32le,zscale=primaries=bt709,tonemap=tonemap=hable:desat=2,zscale=transfer=bt709:matrix=gbr:range=full,format=gbrp16le", dw, dh);
@@ -1448,12 +1592,8 @@ index 8674e4c..0ce91e4 100644
 +        // zscale rejects odd subsampled visible dimensions. Upsample only that
 +        // input to planar 16-bit RGB, preserving every visible row and column;
 +        // the ordinary even-size HDR pipeline remains unchanged.
-+        const AVPixFmtDescriptor* descriptor = av_pix_fmt_desc_get(frame->format);
-+        int odd_chroma = descriptor &&
-+            ((frame->width & ((1 << descriptor->log2_chroma_w)-1)) ||
-+             (frame->height & ((1 << descriptor->log2_chroma_h)-1)));
 +        char odd_chain[640];
-+        if (odd_chroma) {
++        if (fpx_odd_chroma(frame)) {
 +            snprintf(odd_chain, sizeof(odd_chain),
 +                "scale=flags=bilinear+accurate_rnd,format=gbrp16le,%s", chain);
 +            chain = odd_chain;
@@ -1527,11 +1667,15 @@ index 8674e4c..0ce91e4 100644
 +    AVFrame* frame = fpx_color_frame(c, dw, dh);
 +    if (!frame) { fprintf(stderr, "[GA_COLOR_CONVERSION] HDR/SDR transform failed fmt=%d transfer=%d primaries=%d matrix=%d range=%d\n", c->frame->format, c->frame->color_trc, c->frame->color_primaries, c->frame->colorspace, c->frame->color_range); return -6; }
 +    int64_t converted = av_gettime_relative();
-+    if (!c->sws_hi || c->hi_dw != dw || c->hi_dh != dh) {
++    // Pictures of the shared conversion arrive at dw x dh (this only packs them); the HDR
++    // chains that keep the native size are resized here as before.
++    if (!c->sws_hi || c->hi_dw != dw || c->hi_dh != dh || c->hi_iw != frame->width ||
++        c->hi_ih != frame->height || c->hi_ifmt != frame->format) {
 +        if (c->sws_hi) sws_freeContext(c->sws_hi);
 +        c->sws_hi = sws_getContext(frame->width, frame->height, frame->format,
 +            dw, dh, AV_PIX_FMT_RGBA64LE, SWS_BICUBIC | SWS_ACCURATE_RND, NULL, NULL, NULL);
 +        c->hi_dw = dw; c->hi_dh = dh;
++        c->hi_iw = frame->width; c->hi_ih = frame->height; c->hi_ifmt = frame->format;
 +    }
 +    if (!c->sws_hi) return -4;
 +    int matrix = frame->colorspace;
@@ -1585,9 +1729,9 @@ index 8674e4c..0ce91e4 100644
 +        }
 +    }
 +    if (getenv("GENESIS_MEDIA_PROFILE")) fprintf(stderr, "[gcompose] frame color_us=%lld rgb_us=%lld\n", (long long)(converted-started), (long long)(av_gettime_relative()-converted));
-+    return 0;
-+}
-+
+     return 0;
+ }
+ 
 +static int fpx_hi_blit(FpxCtx*c,float*out,int w,int h){return fpx_hi_blit_impl(c,out,w,h,NULL);}
 +
 +// AIR's text raster supplies SDR RGB and alpha coverage. In an HDR master its
@@ -1611,6 +1755,7 @@ index 8674e4c..0ce91e4 100644
 +    if (c.sws_hi) sws_freeContext(c.sws_hi);
 +    if (c.color_graph) avfilter_graph_free(&c.color_graph);
 +    if (c.color_frame) av_frame_free(&c.color_frame);
++    fpx_exact_clear(&c);
 +    av_frame_free(&c.frame);
 +    return result;
 +}
@@ -1618,7 +1763,7 @@ index 8674e4c..0ce91e4 100644
  // Like fpx_decode_frame_scaled but ASPECT-PRESERVING (letterbox/pillarbox into ow x oh).
  // Forward-decode window (frames): a request this many frames AHEAD of the current decoder position
  // (or fewer) decodes forward WITHOUT seeking — the sequential playback/render case. A larger forward
-@@ -245,10 +965,70 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+@@ -245,10 +1025,70 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
  // returns the exact frame); it only trades a seek for a forward decode. ~1 GOP is the sweet spot.
  #define FPX_SEQ_FWD_WINDOW 300
  
@@ -1691,7 +1836,7 @@ index 8674e4c..0ce91e4 100644
  
      // Decide seek vs forward-decode. We can decode FORWARD from the current position (no seek) only
      // when the position is known AND the target is strictly ahead of it AND within FPX_SEQ_FWD_WINDOW
-@@ -268,16 +1048,19 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
+@@ -268,16 +1108,19 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
      // reordered frames that must be received before feeding new packets), feed a packet only when the
      // decoder asks (EAGAIN), and at end-of-packets flush (send NULL) to drain the tail GOP so a
      // clip's last frames decode instead of returning black (preserves the b223433 EOF-drain fix).
@@ -1714,7 +1859,7 @@ index 8674e4c..0ce91e4 100644
                  return 0;
              }
              continue; // frame is before target: drop it and keep receiving
-@@ -302,15 +1085,30 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
+@@ -302,15 +1145,30 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
      }
  }
  
@@ -1746,7 +1891,7 @@ index 8674e4c..0ce91e4 100644
                      if (fpx_lb_blit(c, out, ow, oh) < 0) { av_packet_unref(c->pkt); return -4; }
                      got = 0; break;
                  }
-@@ -327,12 +1125,13 @@ int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
+@@ -327,17 +1185,16 @@ int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
  int fpx_decode_next_rgba(void* h, unsigned char* out, int out_size) {
      if (!h || !out) return -1;
      FpxCtx* c = (FpxCtx*)h;
@@ -1757,11 +1902,19 @@ index 8674e4c..0ce91e4 100644
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
 -                while (avcodec_receive_frame(c->dec, c->frame) == 0) {
+-                    uint8_t* dst[4] = { out, NULL, NULL, NULL };
+-                    int dstln[4] = { c->width * 4, 0, 0, 0 };
+-                    sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize,
+-                              0, c->height, dst, dstln);
+-                    got = 0; break;
 +                while (fpx_receive(c) == 0) {
-                     uint8_t* dst[4] = { out, NULL, NULL, NULL };
-                     int dstln[4] = { c->width * 4, 0, 0, 0 };
-                     sws_scale(c->sws, (const uint8_t* const*)c->frame->data, c->frame->linesize,
-@@ -359,7 +1158,7 @@ int fpx_nframes(void* h) {
++                    got = fpx_exact_rgba8(c, &c->sws, &c->rgba_w, &c->rgba_h, out, c->width, c->width, c->height);
++                    if (got < 0) { av_packet_unref(c->pkt); return got; }
++                    break;
+                 }
+             }
+         }
+@@ -359,7 +1216,7 @@ int fpx_nframes(void* h) {
      if (st->nb_frames > 0) return (int)st->nb_frames;
      if (c->fmt->duration > 0 && c->frame_rate.num > 0) {
          double secs = (double)c->fmt->duration / AV_TIME_BASE;
@@ -1770,7 +1923,7 @@ index 8674e4c..0ce91e4 100644
      }
      return 0;
  }
-@@ -367,10 +1166,22 @@ int fpx_nframes(void* h) {
+@@ -367,10 +1224,24 @@ int fpx_nframes(void* h) {
  void fpx_close(void* h) {
      if (!h) return;
      FpxCtx* c = (FpxCtx*)h;
@@ -1779,6 +1932,8 @@ index 8674e4c..0ce91e4 100644
      if (c->sws) sws_freeContext(c->sws);
 +    if (c->color_frame) av_frame_free(&c->color_frame);
 +    if (c->color_graph) avfilter_graph_free(&c->color_graph);
++    fpx_exact_clear(c);
++    av_free(c->rgba8_wide);
 +    if (c->sws_hi) sws_freeContext(c->sws_hi);
      if (c->sws_lb) sws_freeContext(c->sws_lb);   // letterbox scaler (fpx_lb_blit) — was leaked on close
 +    if (c->hw_transfer) av_frame_free(&c->hw_transfer);

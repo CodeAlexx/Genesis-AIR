@@ -219,12 +219,11 @@ Done (Linux evidence):
   Stabilize analysis in the background with progress and Cancel, and a plan cache.
 - Item 5 (G): linear-light compositing, PQ and HLG masters, HDR10 metadata and content light report,
   A/V alignment tool and export test, `setup-linux.sh` and the clean-machine checklist.
+- Integration (lead decision): preview and export share one picture conversion that converts and
+  resizes in one zscale call (bicubic b = 0, c = 0.6); previews and exports agree again, 4K preview
+  and scaled export are faster (CONTROL_COVERAGE.md "One picture conversion for preview and export").
 
 Remaining:
-- Integration decision (blocks merging `work/integ`): lane G's exact export decode makes four
-  preview/master gates fail (lane D base-side previews and compound Stabilize, lane F
-  `stabilize_media.py`, lane E `title_complex_scripts.py` gradient); they pass without lane G's worker
-  commits. See `docs/WINDOWS_CHECKS_2026-12-01.md`.
 - Windows: every check in `docs/WINDOWS_CHECKS_2026-12-01.md` (MSVC builds, Direct2D presenter,
   real audio device, title fonts, interactive passes), physical A/V alignment, reference HDR monitor,
   clean Windows machine.
@@ -236,6 +235,8 @@ Remaining:
   styling, Thai/Khmer/Myanmar/USE shapers, widget text through `std.font.layout`; L1-optimal camera
   path; long inspector values clip; playback cadence with real audio on `pcm_output`; finishing
   presets through `std.media.color`.
+- Margin to watch: `stabilize_media.py` perspective jitter is 0.542 px against its 0.6 px limit
+  (lane F measured 0.482 px before the shared conversion).
 - Linux harness gaps: the Program picture transport mock cases record no owned worker PIDs on Linux
   (stage 2 assertion), `real_media.py` 2x-speed export frame count, and the window tests need
   python-xlib.

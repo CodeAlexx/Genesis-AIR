@@ -43,8 +43,10 @@ SDR sources entering an HDR master get the same exact matrix/range step before t
 conversion (zimg's
 exact matrix/range conversion) instead of swscale, which mapped 10-bit limited white (940) to
 65283 instead of 65535 and 8-bit RGB v to about v*256 (a 0.39 % gain loss in every 16-bit master,
-2.6 % in cd/m2 at 1000 cd/m2 PQ). Previews keep swscale for speed; the difference is below one
-8-bit step.
+2.6 % in cd/m2 at 1000 cd/m2 PQ). Since the integration of 2026-12-01 previews use the same
+conversion, and that one zscale call also resizes to the picture size (bicubic b = 0, c = 0.6, the
+same filter for chroma upsampling), so preview and export agree; see CONTROL_COVERAGE.md
+"One picture conversion for preview and export".
 
 ## SDR preview tone mapping (measured, unchanged)
 

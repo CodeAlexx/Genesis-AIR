@@ -6,16 +6,24 @@ these after pulling AIR main and Genesis main, rebuilding the compiler (airc.exe
 `toolkits/pcm-output`) and the combined gcompose worker with the regenerated `windows/gcompose-windows.patch`. Report
 results in a section at the end of this file; put fixes on a `work/` branch.
 
-## Open before these checks (integration, 2026-12-01)
-Lane G's exact export decode (zscale for frames whose transfer does not change, exports only) changes exported
-pictures while previews keep the swscale path. On Linux this fails four gates that compare previews or exact
-background values with masters, and they will fail the same way on Windows until the owner/lead decides:
-- `base_side_transitions.py --previews`: rotated dissolve, frame 12, preview vs master 4 levels (limit 2);
-- `compound_stabilize.py`: preview vs export 1.81 px (limit 1.0; lane D measured 0.45 px);
-- `stabilize_media.py`: preview vs export 1.85 px (limit 1.0; lane F measured 0.63 px);
-- `title_complex_scripts.py`: `gradient` (the 16-bit master's background reads back 141 instead of 140 in blue,
-  so the background is no longer excluded from the colour bands).
-The same gates pass with the combined worker built without lane G's two commits.
+## Picture conversion (integration, 2026-12-01; lead decision)
+Preview and export now share one conversion that converts AND resizes in a single zscale (zimg) call
+(bicubic b = 0, c = 0.6, also for chroma upsampling; docs/CONTROL_COVERAGE.md "One picture conversion
+for preview and export"). Scaled masters are resampled by zimg instead of swscale (accepted change).
+- The worker needs FFmpeg's zscale filter (libzimg) at run time. This is not new with lane G or this
+  change: the Windows worker patch already used zscale for HDR preview and master chains before this run
+  (5 uses in the f38dcb8 patch). Confirm the shared MM-AIR runtime (BtbN n9.0.2 win64 gpl-shared,
+  windows/ffmpeg-source.json) lists it: `ffmpeg.exe -hide_banner -filters | findstr zscale`.
+- D3D11-decoded NV12/P010 pictures reach the conversion through FFmpeg's automatic planar format step
+  (lossless on Linux, framemd5 round trips). Prove on Windows that D3D11 and software decode give the
+  same bytes on the 5 decode paths (letterbox8, float, u16, rgba, scaled) with lane B's
+  `paths_full.c` linked against `fpx_decode.c` (Linux: 0 differences on 1080p60, 4K59.94 and VFR).
+- Preview speed with a 4K59.94 source in the real window, and one 300-frame 4K-to-1080p export time
+  (Linux: preview 45.5 pictures/s, export 7.9 s, both faster than before the change).
+- These gates were failing before the change and pass on Linux now; rerun them on Windows:
+  `base_side_transitions.py --previews`, `compound_stabilize.py`, `stabilize_media.py` (preview vs
+  export 0.75 px, perspective jitter 0.542 px against a 0.6 px limit), `title_complex_scripts.py` (now
+  reads 16-bit masters exactly; needs numpy, which base_side_transitions.py already requires).
 
 ## Build
 1. AIR: MSVC build of the compiler + runtime + `air_pcm_output` (toolkits/pcm-output), then the usual Windows suite.
@@ -27,10 +35,11 @@ The same gates pass with the combined worker built without lane G's two commits.
    under 100 ms).
 3. Worker: `setup-windows.ps1` checks out upstream `5e26dc2` (windows/source-pins.json) and applies
    `windows/gcompose-windows.patch`. The patch is now the combined worker of lanes F, D, C, B and G
-   (`git diff 5e26dc2..9576f15` of the integration worker branch; on Linux it applies cleanly to a fresh `5e26dc2`
-   checkout and reproduces that tree exactly). `gcompose/Cargo.toml` is unchanged, so `windows/gcompose-Cargo.lock`
+   (`git diff 5e26dc2..075a9aa` of the integration worker branch, tree 224a6964; on Linux it applies cleanly to a
+   fresh `5e26dc2` checkout and reproduces that tree exactly). `gcompose/Cargo.toml` is unchanged, so `windows/gcompose-Cargo.lock`
    and `windows/gcompose-build.rs` still apply. Linux-only additions (Vulkan preview decode, pthread) are under
-   `#ifndef _WIN32`; confirm the MSVC build of `fpx_decode.c`, `fpx_encode.c`, `fpx_gpu.c`.
+   `#ifndef _WIN32`; confirm the MSVC build of `fpx_decode.c` (new: `fpx_exact_frame`, `fpx_exact_rgba8`),
+   `fpx_encode.c`, `fpx_gpu.c`.
    Integration change to check: lane B moved the frame encode into `fpx_enc_video_frame_u16` (export pipeline
    thread); lane G's content light measurement now runs there (`hdr_finishing.py` light report covers it).
 4. Genesis: `build-windows.ps1 -RunTests` against AIR main `fb27df3ef` (pinned in air-sdk.conf), with that worker.
