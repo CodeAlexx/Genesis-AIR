@@ -33,7 +33,7 @@ STEPS = [("brightness", "level", 4), ("contrast", "level", 6), ("saturation", "l
          ("levels", "black", 5), ("lift_gamma_gain", "lift", 5), ("sepia", "amount", -6),
          ("mono", "amount", -10), ("invert", "amount", -5), ("opacity", "level", -10),
          ("crop", "left", 20), ("flip", "vertical", 1), ("rotate", "angle", 30),
-         ("vignette", "amount", 6), ("mask", "feather", 5)]
+         ("vignette", "amount", 6), ("mask", "invert", 1)]
 
 
 def run(argv, env=None, timeout=120, check=True):
@@ -46,7 +46,11 @@ def run(argv, env=None, timeout=120, check=True):
 class Display:
     def __init__(self, display, tools, shots):
         self.display, self.shots = display, shots
-        self.env = dict(os.environ, DISPLAY=display)
+        self.env = dict(os.environ, DISPLAY=display, GDK_BACKEND="x11",
+                        DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/genesis-private-bus")
+        # Only the private X display: never the desktop's Wayland socket or session bus.
+        for name in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE"):
+            self.env.pop(name, None)
         lib = tools / ".." / "lib" / "x86_64-linux-gnu"
         self.env["LD_LIBRARY_PATH"] = str(lib.resolve())
         self.xdotool = tools / "xdotool"
@@ -118,18 +122,27 @@ def sample(screen, box, u, v):
     return screen[y - 2:y + 3, x - 2:x + 3].reshape(-1, 3).mean(0)
 
 
-POINTS = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75), (0.04, 0.5), (0.96, 0.5),
-          (0.5, 0.04), (0.04, 0.04)]
+# Sample points, every one inside a quadrant of the plain fixture (none on a quadrant edge).
+POINTS = [(0.3, 0.2), (0.7, 0.2), (0.3, 0.8), (0.7, 0.8), (0.1, 0.3), (0.9, 0.7), (0.52, 0.2),
+          (0.04, 0.04), (0.96, 0.96), (0.12, 0.62)]
+# A point is compared only where the reference varies by at most 8 codes within +-4 source
+# pixels (mean slope <= 1 code/px), so a one-pixel registration error between the scaled
+# monitor and the source-resolution reference costs at most about one code of the
+# 3-code tolerance. Edges and steep ramps (rotated quadrant borders, vignette/mask ramps)
+# are left to the master/preview harness, which compares whole pictures.
+FLAT_CODES = 8.0
 
 
-def expected_points(kind, params):
+def expected_points(kind, params, with_flat=False):
     base = np.concatenate([fixture() / 255.0, np.ones((H, W, 1))], -1)
     expect = ref.run_pass(base, ref.base_operations(kind, params))
-    values = []
+    values, flat = [], []
     for u, v in POINTS:
         x, y = int(W * u), int(H * v)
         values.append((expect.value[y - 1:y + 2, x - 1:x + 2, :3].reshape(-1, 3).mean(0) * 255))
-    return values
+        patch = expect.value[max(0, y - 4):y + 5, max(0, x - 4):x + 5, :3] * 255
+        flat.append(float((patch.max((0, 1)) - patch.min((0, 1))).max()) <= FLAT_CODES)
+    return (values, flat) if with_flat else values
 
 
 def seam_pass(args, display, work, env):
@@ -169,10 +182,11 @@ def seam_pass(args, display, work, env):
         result["screenshot"] = path.name
         _, monitor = controls(args.client, work / "scratch", (1600, 980), project, 80, 0)
         # paint_monitor: the provider picture is drawn inside (left+6, top+30)-(right-6, bottom-72)
-        # over an (8, 9, 11) fill; the picture's own letterbox bars and transparent areas are black.
+        # over an (8, 9, 11) fill; the picture's own letterbox bars and transparent areas are pure
+        # black, so the black extent is the provider surface (the panel colour may reach the box edge).
         bx0, by0, bx1, by1 = int(monitor[0] + 6), int(monitor[1] + 30), int(monitor[2] - 6), int(monitor[3] - 72)
         region = screen[by0:by1, bx0:bx1]
-        drawn = np.argwhere(np.abs(region - np.array([8, 9, 11])).max(-1) > 1)
+        drawn = np.argwhere(region.max(-1) <= 2)
         sy0, sx0 = drawn.min(0)
         sy1, sx1 = drawn.max(0) + 1
         sw, sh = sx1 - sx0, sy1 - sy0
@@ -182,6 +196,7 @@ def seam_pass(args, display, work, env):
         px0, py0 = bx0 + sx0 + (sw - fw) // 2, by0 + sy0 + (sh - fh) // 2
         result.update(surface=[int(bx0 + sx0), int(by0 + sy0), int(sw), int(sh)], picture=[int(px0), int(py0), fw, fh])
         want, ambiguous = bst.rotated_reference(0, 12)
+        want = want[..., :3]  # premultiplied RGB over black; the fourth channel is the opaque 255
         errors = []
         for py in range(4, 64, 6):
             for px in range(4, 64, 6):
@@ -193,7 +208,8 @@ def seam_pass(args, display, work, env):
                 seen = screen[py0 + int((py + 0.5) * fh / 64), px0 + int((px + 0.5) * fw / 64)]
                 errors.append(int(np.abs(seen - want[py, px]).max()))
         lit = sum(1 for py in range(4, 64, 6) for px in range(4, 64, 6) if want[py, px].max() > 20)
-        result.update(points=len(errors), lit_points=lit, worst=max(errors), passed=max(errors) <= 3 and lit > 10)
+        result.update(points=len(errors), lit_points=lit, worst=max(errors, default=None),
+                      passed=bool(errors) and max(errors) <= 3 and lit > 10)
     finally:
         if app.poll() is None:
             app.terminate()
@@ -281,7 +297,8 @@ def main():
             box = picture_box(before, monitor, origin)
             report["picture_box"] = [int(v) for v in box]
             plain = [sample(before, box, u, v) for u, v in POINTS]
-            plain_want = expected_points("brightness", {"level": 1.0})
+            plain_want, plain_flat = expected_points("brightness", {"level": 1.0}, True)
+            assert all(plain_flat), "a sample point lies on a fixture edge"
             report["plain_error"] = float(max(np.abs(a - b).max() for a, b in zip(plain, plain_want)))
             assert report["plain_error"] <= 3, ("plain monitor colours", plain, plain_want)
         for kind, name, clicks in STEPS:
@@ -349,14 +366,14 @@ def main():
                 entry["undone"] = not [f for f in saved["filters"] if f["clip"] == 900]
                 continue
             seen = [sample(screen, box, u, v) for u, v in POINTS]
-            want = expected_points(kind, full)
-            errors = [float(np.abs(a - b).max()) for a, b in zip(seen, want)]
+            want, flat = expected_points(kind, full, True)
+            errors = [float(np.abs(a - b).max()) for a, b, f in zip(seen, want, flat) if f]
             entry.update(monitor_rgb=[[round(float(c), 1) for c in s] for s in seen],
                          expected_rgb=[[round(float(c), 1) for c in s] for s in want],
-                         worst=max(errors))
-            changed = max(float(np.abs(a - b).max()) for a, b in zip(seen, plain))
+                         compared=[bool(f) for f in flat], worst=max(errors) if errors else None)
+            changed = max((float(np.abs(a - b).max()) for a, b, f in zip(seen, plain, flat) if f), default=0.0)
             entry["changed_from_plain"] = changed
-            if max(errors) > 3 or changed < 4:
+            if not errors or max(errors) > 3 or changed < 4:
                 entry.setdefault("failure", "monitor differs from the reference or did not change")
             if "failure" in entry:
                 report["failures"].append(entry)

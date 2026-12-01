@@ -1755,3 +1755,29 @@ renderer shows `timecode(local frame + origin)`.
 
 ### Linux window pass
 
+`tests/effect_interactive.py` opens the real Genesis window (1600x980) on a private
+Xvfb display (`:94`, no desktop session bus or Wayland socket) with the shared
+worker, and drives it only through the mouse and keyboard (`xdotool`): for each of
+17 kinds it presses the Filters tab, the library button, then the parameter's
+`-`/`+` stepper the stated number of times, saves with Ctrl+S, reads the saved
+value, screenshots the Program monitor, and undoes back to the plain clip with
+Ctrl+Z. Monitor colours at fixed points are compared with the same numpy reference
+as the harness; a point is compared only where the reference varies by at most 8
+codes within +-4 source pixels (a one-pixel registration error then costs about one
+code). Each step must also change a compared point by at least 4 codes.
+
+| Kinds (control, clicks) | Result (app `42406703…`, run `interactive-f3`) |
+|---|---|
+| Brightness, Contrast, Saturation, Gamma, Hue, White balance, Levels Black, Lift/Gamma/Gain Lift, Sepia, Mono, Invert, Opacity, Crop Left, Flip Vertical, Rotate Angle, Vignette Amount, Mask Invert | Every saved value equals the stepper value; every step undoes to the plain clip; monitor worst 0.5 of 255 (bound 3) over 7-10 compared points per step; smallest change from plain 15 codes. Plain monitor 0.0. |
+| Bottom seam, crossfade frame 12, both sides rotated Size & Position (opened as a project) | 68 flat points of the fitted 64x64 canvas, worst 1 of 255 (bound 3), 54 lit. |
+
+Run f1 failed before any step: four of its eight sample points lay on quadrant
+edges of the fixture (an ambiguous sample, not a render error). Run f2 passed all
+17 steps with the points moved inside the quadrants and the flatness rule above;
+its seam measurement compared the four-channel reference against RGB and then took
+the panel colour band for the picture surface. Run f3 detects the surface by its
+black extent and passes. Mask Feather was replaced by Mask Invert in the window
+pass: every feathered point has a ramp of 32 codes per 9 pixels, so no point is
+comparable at monitor scale; Feather keeps its master/preview harness receipts.
+Screens: `interactive-f3/screens/*.png` (viewed: rotate, vignette, mask invert, crop
+and the seam). This is a Linux X11 pass; the Windows Direct2D window needs its own.
