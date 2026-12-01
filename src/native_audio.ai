@@ -23,7 +23,9 @@ pub fn open() -> result<Device,string> effects {alloc, ffi, fs.meta, fs.read} {
         },
         err(_) => {},
       }
-      result.err(coded(str.view(problem)))
+      // Shown in the status bar at startup: plain words, no provider detail.
+      let _ = problem
+      result.err(string.copy("Sound output is unavailable"))
     },
   }
 }

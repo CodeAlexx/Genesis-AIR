@@ -677,7 +677,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
     match ref.swap(audio_library, option.none()) {
       none => {
         if app.endpoint_requested(state) or (playing_now and not source_playing) {
-          endpoint_failure(state,"[GA_AUDIO_DEVICE_UNAVAILABLE] Accepted Program endpoint requires the native audio clock")
+          endpoint_failure(state,"Sound output is unavailable")
           audio_active=false
           audio_preparing=false
           endpoint_pending=false
