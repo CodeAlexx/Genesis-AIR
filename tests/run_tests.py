@@ -593,6 +593,9 @@ def main():
             done = run([airc, "build", HERE / "audio_context_retime.ai",
                         "--mode", "release", "-o", client], env)
             assert done.returncode == 0, done.stdout + done.stderr
+            helper = binary.resolve().parent / "air-file-publish"
+            assert helper.is_file(), "Build the shared atomic export helper before the retime export gate"
+            shutil.copy2(helper, Path(temporary) / "air-file-publish")
             done = run([sys.executable, HERE / "audio_context_retime.py",
                         "--client", client, "--worker", worker.resolve(),
                         "--report", Path(temporary) / "audio-context-retime.json"], env)
