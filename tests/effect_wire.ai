@@ -1,0 +1,204 @@
+// Parameter audit helper for tests/effect_params.py.
+//
+//   effect-wire schema
+//     Prints the filter library and every parameter exactly as the inspector builds
+//     them (src/chrome.ai), plus whether the renderer accepts animation for it.
+//   effect-wire plan SCRATCH FRAME PROJECT...
+//     Opens each authored project (no media worker) and prints the renderer's
+//     evaluated frame plan at FRAME: the worker lines the editor would send, or the
+//     coded refusal. The harness checks evaluated parameters against its own model.
+//   effect-wire controls SCRATCH WIDTH HEIGHT PROJECT CLIP TAB [FILTER]
+//     Prints the dock tabs and the selected dock panel exactly as the window builds
+//     them for a WIDTH x HEIGHT logical frame with CLIP selected, for pointer tests.
+module genesis.effect_wire
+
+import std.editor as editor
+import std.path as path
+import std.text as text
+import "../src/app.ai" as app
+import "../src/chrome.ai" as chrome
+import "../src/commands.ai" as commands
+import "../src/layout.ai" as layout
+import "../src/provider.ai" as provider
+import "../src/timeline_media.ai" as media
+import "../src/typeface.ai" as typeface
+
+fn say(value: str) -> unit effects {io.write} {
+  io.write(value)
+  ()
+}
+
+fn number(value: f64) -> unit effects {alloc, io.write} {
+  say(str.view(string.from_float(value)))
+}
+
+fn schema() -> i32 effects {alloc, io.write} {
+  var kinds: array<string> = chrome.library_kinds()
+  var at: u64 = 0
+  loop {
+    if at >= array.len(kinds) { break }
+    let kind: str = str.view(array.borrow(kinds, at))
+    say("KIND\t")
+    say(kind)
+    say(if chrome.is_audio_kind(kind) { "\taudio\n" } else { "\tvideo\n" })
+    var specs: array<chrome.Spec> = chrome.params_for(kind)
+    var index: u64 = 0
+    loop {
+      if index >= array.len(specs) { break }
+      let spec: ref<chrome.Spec> = array.borrow(specs, index)
+      let name: str = str.view(struct.borrow(spec, field=name))
+      say("PARAM\t")
+      say(kind)
+      say("\t")
+      say(name)
+      say("\t")
+      say(str.view(struct.borrow(spec, field=label)))
+      say("\t")
+      number(spec.low)
+      say("\t")
+      number(spec.high)
+      say("\t")
+      number(spec.step)
+      say("\t")
+      number(spec.fallback)
+      let qualified: string = text.concat(text.concat(kind, "."), name)
+      say(if media.key_supported(str.view(qualified)) { "\tkeyable\n" } else { "\tstatic\n" })
+      index = index + 1
+    }
+    at = at + 1
+  }
+  0
+}
+
+fn plan(scratch: str, frame: i64, project: str) -> unit
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  say("PROJECT\t")
+  say(project)
+  say("\n")
+  var state: app.App = app.app(provider.fake(scratch))
+  app.set_fonts(state, typeface.search_paths())
+  var opened: commands.Result = commands.open_project(state, project)
+  if not opened.ok {
+    say("ERROR\t")
+    say(str.view(commands.message(opened)))
+    say("\n")
+    return ()
+  }
+  var cache: media.RenderCache = media.render_cache(struct.borrow(state, field=fonts))
+  media.configure_preview(struct.borrow(state, field=document), cache)
+  say("CANVAS\t")
+  say(str.view(string.from_int(cache.width)))
+  say("\t")
+  say(str.view(string.from_int(cache.height)))
+  say("\n")
+  let prefix: string = path.join(scratch, "effect-wire-plan")
+  let out: string = path.join(scratch, "effect-wire-out.rgba")
+  match media.frame_plan(struct.borrow(state, field=document), frame, "FLOAT", str.view(out),
+      str.view(prefix), cache) {
+    err(problem) => {
+      say("ERROR\t")
+      say(str.view(problem))
+      say("\n")
+    },
+    ok(lines) => {
+      var owned: array<string> = lines
+      var at: u64 = 0
+      loop {
+        if at >= array.len(owned) { break }
+        say("LINE\t")
+        say(str.view(array.borrow(owned, at)))
+        say("\n")
+        at = at + 1
+      }
+    },
+  }
+  media.cleanup_plan(str.view(prefix))
+  ()
+}
+
+fn print_controls(controls: ref<array<chrome.Control>>) -> unit effects {alloc, io.write} {
+  var at: u64 = 0
+  loop {
+    if at >= array.len(controls) { break }
+    let control: ref<chrome.Control> = array.borrow(controls, at)
+    let area: layout.Rect = control.area
+    say("CONTROL\t")
+    say(str.view(string.from_int(control.action)))
+    say("\t")
+    say(str.view(chrome.label_of(control)))
+    say("\t")
+    say(str.view(chrome.kind_of(control)))
+    say("\t")
+    say(str.view(chrome.name_of(control)))
+    say("\t")
+    number(area.left)
+    say("\t")
+    number(area.top)
+    say("\t")
+    number(area.right)
+    say("\t")
+    number(area.bottom)
+    say(if control.enabled { "\tenabled\t" } else { "\tdisabled\t" })
+    number(control.value)
+    say("\n")
+    at = at + 1
+  }
+}
+
+fn controls(scratch: str, width: f64, height: f64, project: str, clip: u64, tab: u32, filter: u64) -> i32
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  var state: app.App = app.app(provider.fake(scratch))
+  app.set_fonts(state, typeface.search_paths())
+  var opened: commands.Result = commands.open_project(state, project)
+  if not opened.ok {
+    say("ERROR\t")
+    say(str.view(commands.message(opened)))
+    say("\n")
+    return 1
+  }
+  let _ = commands.select_only(state, clip)
+  if filter != 0 { app.set_selected_filter(state, filter) }
+  app.set_dock_tab(state, tab)
+  let frame: layout.Frame = layout.frame(width, height)
+  let program: layout.Rect = chrome.monitor_area(frame, state, false)
+  say("MONITOR\t")
+  number(program.left)
+  say("\t")
+  number(program.top)
+  say("\t")
+  number(program.right)
+  say("\t")
+  number(program.bottom)
+  say("\n")
+  var tabs: array<chrome.Control> = chrome.dock_tabs(frame, state)
+  print_controls(tabs)
+  var panel: array<chrome.Control> = chrome.dock_panel(frame, state)
+  print_controls(panel)
+  0
+}
+
+pub fn main(args: view<str>) -> i32
+    effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  if view.len(args) < 2 { return 2 }
+  if view.get(args, 1) == "schema" { return schema() }
+  if view.get(args, 1) == "controls" and (view.len(args) == 8 or view.len(args) == 9) {
+    let filter: u64 = if view.len(args) == 9 {
+      match text.parse_u64(view.get(args, 8)) { some(value) => value, none => { return 2 }, } } else { 0 }
+    let width: f64 = match text.parse_f64(view.get(args, 3)) { some(value) => value, none => { return 2 }, }
+    let height: f64 = match text.parse_f64(view.get(args, 4)) { some(value) => value, none => { return 2 }, }
+    let clip: u64 = match text.parse_u64(view.get(args, 6)) { some(value) => value, none => { return 2 }, }
+    let tab: u64 = match text.parse_u64(view.get(args, 7)) { some(value) => value, none => { return 2 }, }
+    return controls(view.get(args, 2), width, height, view.get(args, 5), clip, cast.sat(tab), filter)
+  }
+  if view.get(args, 1) != "plan" or view.len(args) < 5 { return 2 }
+  let scratch: str = view.get(args, 2)
+  let frame: i64 = match text.parse_i64(view.get(args, 3)) { some(value) => value, none => { return 2 }, }
+  var at: u64 = 4
+  loop {
+    if at >= view.len(args) { break }
+    plan(scratch, frame, view.get(args, at))
+    at = at + 1
+  }
+  say("END\n")
+  0
+}
