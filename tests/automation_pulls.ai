@@ -1,0 +1,93 @@
+// Playback PCM of a project exactly as the window produces it: the audio actor prepares the
+// Program endpoint from the document (prepare_doc) and pulls the whole accepted program in
+// uneven device-sized windows, then twenty 75 ms scrub windows at spread positions.
+// Usage: genesis-automation-pulls WORKER PROJECT.air ROOT
+// Writes ROOT/pull-NNN.wav (in order), ROOT/scrub-NN.wav and ROOT/pulls.txt
+// ("actual <frames>", "pull <file> <start> <frames>", "scrub <file> <start> <frames>").
+// tests/audio_automation_equality.py compares these with the exported master.
+module test.automation_pulls
+import std.editor as editor
+import std.editor_io as codec
+import std.files as files
+import std.path as path
+import std.tasks as tasks
+import std.text as text
+import "../src/audio_playback.ai" as playback
+import "../src/audio_endpoint.ai" as endpoint
+import "../src/preview_link.ai" as link
+fn ready(peer:ref<link.Link>,id:u64) -> result<unit,string> effects {alloc,net,time} {
+  try link.wake(peer,false)
+  link.await_ready(peer,id,time.monotonic_ns()+120000000000)
+}
+fn pull(peer:ref<link.Link>,root:str,id:u64,prepared:u64,name:str,start:i64,count:u64) -> result<unit,string> effects {alloc,fs.write,net,time} {
+  if not playback.request_pull(root,id,1,prepared,path.join(root,name),start,count) {return result.err("pull publication")}
+  ready(peer,id)
+}
+fn number(value:u64,width:u64) -> string effects {alloc} {
+  var out:string=string.from_int(value)
+  loop {if str.len(str.view(out))>=width {break}
+    out=text.concat("0",str.view(out))}
+  out
+}
+fn sequence(peer:ref<link.Link>,root:str,doc:ref<editor.Document>) -> result<unit,string> effects {alloc,fs.read,fs.meta,fs.write,net,time} {
+  try link.connect(peer)
+  if not playback.request_prepare_document(root,1,1,doc,path.join(root,"unused.wav")) {return result.err("prepare publication")}
+  try ready(peer,1)
+  var end:endpoint.End=try playback.read_endpoint(root)
+  var manifest:string=text.concat("actual ",str.view(string.from_int(end.actual)))
+  string.append(manifest,"\n")
+  // Device windows: five seconds plus a prime so boundaries never align with key frames.
+  var at:i64=0
+  var id:u64=10
+  var piece:u64=0
+  loop {if at>=end.actual {break}
+    let left:i64=end.actual-at
+    let count:i64=if left>240007 {240007}else{left}
+    let name:string=text.concat("pull-",text.concat(str.view(number(piece,3)),".wav"))
+    try pull(peer,root,id,1,str.view(name),at,cast.wrap(count))
+    string.append(manifest,str.view(endpoint.fields(["pull",string.copy(str.view(name)),string.from_int(at),string.from_int(count)])))
+    string.append(manifest,"\n")
+    at=at+count
+    id=id+1
+    piece=piece+1
+  }
+  // Scrub: the window pulls 75 ms (3600 frames) of the exact Program mix per new frame.
+  var step:u64=0
+  loop {if step>=20 or end.actual<=3600 {break}
+    let start:i64=(end.actual-3600)*cast.wrap(step)/19
+    let name:string=text.concat("scrub-",text.concat(str.view(number(step,2)),".wav"))
+    try pull(peer,root,id,1,str.view(name),start,3600)
+    string.append(manifest,str.view(endpoint.fields(["scrub",string.copy(str.view(name)),string.from_int(start),"3600"])))
+    string.append(manifest,"\n")
+    id=id+1
+    step=step+1
+  }
+  match files.write_text(path.join(root,"pulls.txt"),str.view(manifest)) {ok(_)=>result.ok(()),err(_)=>result.err("manifest write"),}
+}
+fn run(worker:str,input:str,root:str) -> result<unit,string> effects {alloc,fs.read,fs.meta,fs.write,net,process,thread,time} {
+  let raw:string=match files.read_text(input) {ok(v)=>v,err(_)=>{return result.err("input read")},}
+  var doc:editor.Document=match codec.decode(str.view(raw)) {ok(v)=>v,err(_)=>{return result.err("input decode")},}
+  playback.reset(root)
+  var peer:link.Link=try link.open()
+  let config:playback.Config=playback.Config {root:string.copy(root),worker:string.copy(worker),events:link.ticket(peer)}
+  var problem:string=string.new()
+  task.scope {
+    var jobs:array<task<bool>> =[task.spawn(config,fn=playback.run)]
+    match sequence(peer,root,doc) {ok(_)=>{},err(p)=>{problem=p},}
+    playback.stop(root)
+    let _=link.wake(peer,true)
+    match tasks.join_next<bool>(jobs,5000) {none=>{if str.len(problem)==0 {problem="actor did not join"}},some(v)=>{if not v and str.len(problem)==0 {problem="actor returned false"}},}
+    link.close_commands(peer)
+  }
+  if str.len(problem)>0 {result.err(problem)}else{result.ok(())}
+}
+pub fn main(args:view<str>) -> i32 effects {alloc,fs.read,fs.meta,fs.write,net,process,thread,time,io.write} {
+  if view.len(args)!=4 {return 2}
+  match run(view.get(args,1),view.get(args,2),view.get(args,3)) {
+    ok(_)=>{io.write("automation pulls: whole program and scrub windows written\n")
+      0},
+    err(p)=>{io.write(str.view(p))
+      io.write("\n")
+      3},
+  }
+}

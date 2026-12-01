@@ -320,6 +320,10 @@ try {
     & python (Join-Path $PSScriptRoot 'audio_track_project.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') --worker $worker `
       --park-client (Join-Path $Bin 'genesis-endpoint-park.exe') --report (Join-Path $reports 'audio-track-project.json')
     if ($LASTEXITCODE -ne 0) { throw 'Saved-project track gain audition/export and endpoint park acceptance failed.' }
+    & python (Join-Path $PSScriptRoot 'audio_automation_equality.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') `
+      --client (Join-Path $Bin 'genesis-automation-pulls.exe') --worker $worker `
+      --report (Join-Path $reports 'audio-automation-equality.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Automation playback/scrub/export PCM equality failed.' }
     & python (Join-Path $PSScriptRoot 'audio_nested.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') `
       --client (Join-Path $Bin 'genesis-audio-nested.exe') --worker $worker `
       --report (Join-Path $reports 'audio-nested.json')
