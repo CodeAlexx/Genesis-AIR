@@ -23,6 +23,7 @@ import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "picture_memory.ai" as picture_memory
 import "audio_endpoint.ai" as endpoint
+import "finishing.ai" as finishing
 
 type SourceInfo = struct {path: string, frames: i64, fps: f64, audio: bool, online: bool}
 
@@ -4341,7 +4342,7 @@ pub fn prepare_audio(doc: ref<editor.Document>, worker: str, start: i64, output:
 }
 
 fn render_into(doc: ref<editor.Document>, worker: str, output: str, fonts: ref<array<string>>,
-               cancel: str, progress: str, profile: u32, sounds: ref<array<string>>)
+               cancel: str, progress: str, profile: u32, sounds: ref<array<string>>, finish: ref<finishing.Finishing>)
                -> result<unit, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
   try export_current(cancel)
   let sequence_slot: u64 = match editor.sequence_slot(doc, doc.active) {
@@ -4360,6 +4361,7 @@ fn render_into(doc: ref<editor.Document>, worker: str, output: str, fonts: ref<a
   // reference transform, including SDR sequences smaller than their source.
   array.push(argv, string.copy("--reference-color"))
   if profile == 4 or profile == 5 { array.push(argv, string.copy("--hdr")) }
+  finishing.worker_args(finish, argv, profile == 4 or profile == 5)
   // Merge diagnostics into the bounded line reader so a chatty encoder cannot fill an
   // unread stderr pipe and stall a long export.
   var child: Child = match proc.spawn_piped_merged(argv) {
@@ -4525,6 +4527,14 @@ fn export_publish_helper() -> result<string,string> effects {alloc,fs.meta,fs.re
 pub fn render_profile_detailed(doc: ref<editor.Document>, worker: str, output: str, fonts: ref<array<string>>,
               cancel: str, progress: str, profile: u32)
               -> result<ExportPublication, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
+  var plain: finishing.Finishing = finishing.none()
+  render_profile_finishing(doc, worker, output, fonts, cancel, progress, profile, plain)
+}
+
+// As render_profile_detailed, with linear-light compositing and HDR mastering metadata.
+pub fn render_profile_finishing(doc: ref<editor.Document>, worker: str, output: str, fonts: ref<array<string>>,
+              cancel: str, progress: str, profile: u32, finish: ref<finishing.Finishing>)
+              -> result<ExportPublication, string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
   if not text.ends_with(output, if profile == 3 or profile == 5 { ".mkv" } else if profile == 2 { ".mov" } else { ".mp4" }) {
     return result.err("[GA_EXPORT_EXTENSION] Use .mkv for the 16-bit lossless master, .mov for ProRes or .mp4 for H.264/HEVC")
   }
@@ -4567,7 +4577,7 @@ pub fn render_profile_detailed(doc: ref<editor.Document>, worker: str, output: s
       text.concat("[GA_EXPORT_PARTIAL] Cannot claim private partial: ",fs.error.message(problem)),
       export_release(reservation,partial,false)))},
   }
-  match render_into(doc, worker, str.view(partial), fonts, cancel, progress, profile,sounds) {
+  match render_into(doc, worker, str.view(partial), fonts, cancel, progress, profile,sounds,finish) {
     err(problem) => {
       result.err(export_failure(problem,export_release(reservation,partial,true)))
     },
@@ -4648,6 +4658,7 @@ pub fn export_progress(progress: str) -> option<u64> effects {alloc, fs.read} {
 // project while its snapshot renders.
 pub type ExportJob = struct {
   profile: u32,
+  finish: finishing.Finishing,
   document: editor.Document,
   worker: string,
   output: string,
@@ -4666,9 +4677,14 @@ pub fn export_job(doc: ref<editor.Document>, worker: str, output: str,
     array.push(faces, string.copy(str.view(array.borrow(fonts, i))))
     i = i + 1
   }
-  ExportJob {profile: profile, document: editor.copy_document(doc), worker: string.copy(worker),
+  ExportJob {profile: profile, finish: finishing.none(), document: editor.copy_document(doc), worker: string.copy(worker),
     output: string.copy(output), fonts: faces, cancel: string.copy(cancel),
     progress: string.copy(progress)}
+}
+
+pub fn set_finishing(job: ref<ExportJob>, finish: ref<finishing.Finishing>) -> unit effects {alloc} {
+  let _ = struct.replace(job, finishing.copy(finish), field=finish)
+  ()
 }
 
 pub fn export_output(job: ref<ExportJob>) -> string effects {alloc} {
@@ -4684,8 +4700,9 @@ pub fn run_export_detailed(job: ExportJob own) -> result<ExportPublication, stri
   let progress: string = string.copy(str.view(struct.borrow(owned, field=progress)))
   var fonts: array<string> = struct.replace(owned, array.new(), field=fonts)
   let profile: u32 = owned.profile
-  let outcome: result<ExportPublication, string> = render_profile_detailed(struct.borrow(owned, field=document),
-    str.view(worker), str.view(output), fonts, str.view(cancel), str.view(progress), profile)
+  var finish: finishing.Finishing = struct.replace(owned, finishing.none(), field=finish)
+  let outcome: result<ExportPublication, string> = render_profile_finishing(struct.borrow(owned, field=document),
+    str.view(worker), str.view(output), fonts, str.view(cancel), str.view(progress), profile, finish)
   clear_export_signals(str.view(cancel), str.view(progress))
   outcome
 }
