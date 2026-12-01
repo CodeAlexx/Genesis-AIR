@@ -515,6 +515,17 @@ fn perform(state: ref<app.App>, control: ref<chrome.Control>, width: f64,
     var landed: commands.Result = commands.toggle_filter(state, target)
     return commands.message(landed)
   }
+  if action == chrome.act_filter_analyze() {
+    // A running analysis is cancelled by the same button (now labelled Cancel); otherwise the window loop starts one.
+    app.set_selected_filter(state, target)
+    if state.stabilize_running != 0 {
+      let stop: string = commands.stabilize_cancel_path(state)
+      let _ = files.write_text(str.view(stop), "cancelled\n")
+      return note("cancelling analysis")
+    }
+    struct.set(state, target, field=stabilize_requested)
+    return note("analyzing stabilization 0% (Esc cancels)")
+  }
   if action == chrome.act_filter_remove() {
     var landed: commands.Result = commands.remove_filter(state, target)
     return commands.message(landed)

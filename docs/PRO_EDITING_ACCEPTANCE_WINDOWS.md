@@ -98,9 +98,12 @@ whole-source sustained playback or every raw presentation being unique.
   missing. Titles choose among seven font families with bold/italic, colour,
   outline, drop shadow, translucent box and left/centre/right alignment (R23);
   per-character styling and arbitrary installed-font selection are not offered.
-  Unsupported glyphs are coded refusals. Stabilize covers local
-  translation up to 96 output pixels (canvas-scaled, R22), not
-  rotation/perspective/path smoothing.
+  Unsupported glyphs are coded refusals. Analyzed Stabilize covers
+  translation, rotation/zoom and perspective with camera-path smoothing and
+  a crop budget (Linux-measured, lane F 2026-11-30); the Windows checks are
+  the worker build with the regenerated patch, `tests/stabilize_media.py`
+  and an interactive Analyze/Motion/Smoothness/Crop pass. Never-analyzed
+  filters keep the R22 local translation (up to 96 output pixels).
 - Physical audio/video latency, reference-monitor HDR and scene-linear
   compositing remain outside these checks. Cold complete-audio preparation has
   cache I/O/startup costs; `Preparing audio` is asynchronous rather than a promise
