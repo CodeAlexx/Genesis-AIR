@@ -239,7 +239,7 @@ def main():
 
         # The analysis lives in the project: it survives save and reopen with an identical picture.
         stored = [p for p in doc.get("filter_text_params", []) if p["filter"] == 50 and p["name"] == "motion"]
-        if not stored or not stored[0]["value"].startswith("genesis-stabilize 1 0 "):
+        if not stored or not stored[0]["value"].startswith("genesis-stabilize 2 0 "):
             failures.append("analysis-not-saved")
         saved_names = sorted(p["name"] for p in doc["filter_params"] if p["filter"] == 50)
         if saved_names != ["crop", "mode", "smoothness", "strength"]:

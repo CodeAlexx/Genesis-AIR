@@ -118,7 +118,7 @@ fn source_path(doc: ref<editor.Document>, clip: editor.Clip) -> option<string> e
 // source token (WARP:<warp>:<path>, planned by genesis.stabilize from the
 // analysis stored in the project), so audio always reads the original source.
 fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
-                source: string) -> result<string, string> effects {alloc} {
+                source: string, plans: ref<stabilize.PlanCache>) -> result<string, string> effects {alloc} {
   var amount: f64 = 0.0
   var chosen: u64 = 0
   var index: u32 = 0
@@ -144,7 +144,7 @@ fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
     none => 30.0,
     some(slot) => struct.get(array.borrow(struct.borrow(doc, field=sources), slot), field=fps),
   }
-  stabilize.token(doc, chosen, source_frame(doc, clip, frame), fps, amount, str.view(source))
+  stabilize.token(doc, chosen, source_frame(doc, clip, frame), fps, amount, str.view(source), plans)
 }
 
 // The clip's Rate property and enabled Speed filters describe the same retime.
@@ -687,7 +687,8 @@ fn wire_line(values: ref<array<string>>, kind: str, out: str) -> string effects 
 
 fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
                    strict: bool, base_override: str, upper_override: str,
-                   incoming_override: str, base_fade_prepassed: bool)
+                   incoming_override: str, base_fade_prepassed: bool,
+                   plans: ref<stabilize.PlanCache>)
                    -> result<string, string> effects {alloc} {
   var values: array<string> = neutral()
   var visible: u64 = 0
@@ -723,7 +724,7 @@ fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
             string.copy(incoming_override)
           } else { match source_path(doc, pair.incoming) {
             none => { return result.err("the transition's incoming source is unavailable") },
-            some(value) => try picture_path(doc, pair.incoming, frame, value),
+            some(value) => try picture_path(doc, pair.incoming, frame, value, plans),
           } }
           chosen = option.some(pair.outgoing)
           put_i(values, 16, worker_kind)
@@ -763,7 +764,7 @@ fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
                 let prepassed: bool = str.len(str.view(chosen_override)) != 0
                 let path: string = if prepassed { chosen_override }
                   else { match source_path(doc, clip) {
-                    some(value) => try picture_path(doc, clip, frame, value),
+                    some(value) => try picture_path(doc, clip, frame, value, plans),
                     none => { return result.err("a visible clip has no online video source") },
                   } }
                 let source_at: i64 = if prepassed { 0 } else { source_frame(doc, clip, frame) }
@@ -794,11 +795,12 @@ fn frame_line_core(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
 
 pub fn frame_line(doc: ref<editor.Document>, frame: i64, kind: str, out: str)
                   -> result<string, string> effects {alloc} {
+  var plans: stabilize.PlanCache = stabilize.plan_cache()
   match editor.subtitle_at(doc, doc.active, frame) {
     some(id) => { return result.err("subtitles need a frame plan") },
     none => { },
   }
-  frame_line_core(doc, frame, kind, out, true, "", "", "", false)
+  frame_line_core(doc, frame, kind, out, true, "", "", "", false, plans)
 }
 
 fn layer_path(prefix: str, number: u64) -> string effects {alloc} {
@@ -823,7 +825,7 @@ fn preclip_path(prefix: str, slot: u64) -> string effects {alloc} {
 // controls run in the composition pass. Crop and Mask clear alpha in this per-clip
 // pass, allowing lower lanes to show through their cleared areas.
 fn preclip_line(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
-                out: str, upper: bool)
+                out: str, upper: bool, plans: ref<stabilize.PlanCache>)
                 -> result<option<string>, string> effects {alloc} {
   var values: array<string> = neutral()
   var active: bool = false
@@ -856,7 +858,7 @@ fn preclip_line(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
   if not active { return result.ok(option.none()) }
   if upper { put(values, 107, "1") }
   let path: string = match source_path(doc, clip) {
-    some(value) => try picture_path(doc, clip, frame, value),
+    some(value) => try picture_path(doc, clip, frame, value, plans),
     none => { return result.err("an upper clip has no online video source") },
   }
   put(values, 0, str.view(provider.wire_path(str.view(path))))
@@ -1051,7 +1053,7 @@ fn ordered_clip_plan(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
   }
   var source: string = match source_path(doc, clip) {
     none => {return result.err("an ordered clip has no online video source")},
-    some(value) => try picture_path(doc, clip, frame, value),
+    some(value) => try picture_path(doc, clip, frame, value, struct.borrow(cache, field=stabilize)),
   }
   var source_at: i64 = source_frame(doc, clip, frame)
   var lines: array<string> = array.new()
@@ -1106,12 +1108,12 @@ fn text_clip_plan(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
   }
   var lines: array<string> = array.new()
   let source_stage: string = preclip_path(prefix, slot)
-  match try preclip_line(doc, clip, frame, str.view(source_stage), upper) {
+  match try preclip_line(doc, clip, frame, str.view(source_stage), upper, struct.borrow(cache, field=stabilize)) {
     some(line) => { array.push(lines, line) },
     none => {
       let source: string = match source_path(doc, clip) {
         none => { return result.err("a text clip has no online video source") },
-        some(value) => try picture_path(doc, clip, frame, value),
+        some(value) => try picture_path(doc, clip, frame, value, struct.borrow(cache, field=stabilize)),
       }
       var source_values: array<string> = neutral()
       put(source_values, 0, str.view(provider.wire_path(str.view(source))))
@@ -1164,7 +1166,7 @@ fn upper_side_plan(doc:ref<editor.Document>,clip:editor.Clip,frame:i64,
   var lines:array<string> = array.new()
   var source:string=match source_path(doc,clip) {
     none=>{return result.err("[GA_VIDEO_TRANSITION_SOURCE] Upper transition side is offline")},
-    some(value)=>try picture_path(doc,clip,frame,value),
+    some(value)=>try picture_path(doc,clip,frame,value, struct.borrow(cache, field=stabilize)),
   }
   var prepassed:bool=false
   match try text_clip_plan(doc,clip,frame,prefix,slot,true,cache) {
@@ -1173,7 +1175,7 @@ fn upper_side_plan(doc:ref<editor.Document>,clip:editor.Clip,frame:i64,
       append_plan(lines,prepared)
       prepassed=true},
     none=>{let raster:string=preclip_path(prefix,slot)
-      match try preclip_line(doc,clip,frame,str.view(raster),true) {
+      match try preclip_line(doc,clip,frame,str.view(raster),true, struct.borrow(cache, field=stabilize)) {
         none=>{},some(line)=>{array.push(lines,line)
           source=text.concat("FLOAT:",str.view(raster))
           prepassed=true},
@@ -1384,7 +1386,7 @@ fn upper_transition_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
         }
         var path:string=match source_path(doc,clip) {
           none=>{return result.err("[GA_VIDEO_TRANSITION_SOURCE] Upper clip is offline")},
-          some(value)=>try picture_path(doc,clip,frame,value),
+          some(value)=>try picture_path(doc,clip,frame,value, struct.borrow(cache, field=stabilize)),
         }
         var prepassed:bool=false
         match try text_clip_plan(doc,clip,frame,str.view(lane_prefix),0,true,cache) {
@@ -1393,7 +1395,7 @@ fn upper_transition_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
             append_plan(lines,prepared)
             prepassed=true},
           none=>{let raster:string=preclip_path(str.view(lane_prefix),0)
-            match try preclip_line(doc,clip,frame,str.view(raster),true) {
+            match try preclip_line(doc,clip,frame,str.view(raster),true, struct.borrow(cache, field=stabilize)) {
               none=>{},some(line)=>{array.push(lines,line)
                 path=text.concat("FLOAT:",str.view(raster))
                 prepassed=true},
@@ -1455,7 +1457,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
         // A final composite grade would also change the incoming clip or upper layers.
         if base_transition or array.len(visible) >= 2 {
           let raster: string = preclip_path(scratch_prefix,0)
-          match try preclip_line(doc,base,frame,str.view(raster),false) {
+          match try preclip_line(doc,base,frame,str.view(raster),false, struct.borrow(cache, field=stabilize)) {
             none=>{},some(line)=>{array.push(lines,line)
               base_override=text.concat("FLOAT:",str.view(raster))},
           }
@@ -1487,7 +1489,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
       var values: array<string> = neutral()
       let prepassed: bool = str.len(str.view(base_override)) != 0
       let source: string = if prepassed { string.copy(str.view(base_override)) } else {
-        match source_path(doc, base) { some(value) => try picture_path(doc, base, frame, value),
+        match source_path(doc, base) { some(value) => try picture_path(doc, base, frame, value, struct.borrow(cache, field=stabilize)),
           none => { return result.err("a visible base clip has no online video source") }, }
       }
       put(values, 0, str.view(provider.wire_path(str.view(source))))
@@ -1510,7 +1512,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
         append_plan(lines, prepared) },
       none => {
         let raster: string = preclip_path(scratch_prefix, 1)
-        match try preclip_line(doc, upper, frame, str.view(raster), true) {
+        match try preclip_line(doc, upper, frame, str.view(raster), true, struct.borrow(cache, field=stabilize)) {
           none => { },
           some(line) => {
             array.push(lines, line)
@@ -1540,7 +1542,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
             append_plan(lines, prepared) },
           none => {
             let raster: string = preclip_path(scratch_prefix, incoming_slot)
-            match try preclip_line(doc, incoming, frame, str.view(raster), false) {
+            match try preclip_line(doc, incoming, frame, str.view(raster), false, struct.borrow(cache, field=stabilize)) {
               none => { },
               some(line) => {
                 array.push(lines, line)
@@ -1555,7 +1557,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
           let prepassed: bool = str.len(str.view(incoming_override)) != 0
           let source: string = if prepassed {string.copy(str.view(incoming_override))}else{
             match source_path(doc,incoming) {
-              some(value)=>try picture_path(doc,incoming,frame,value),
+              some(value)=>try picture_path(doc,incoming,frame,value, struct.borrow(cache, field=stabilize)),
               none=>{return result.err("the transition's incoming source is unavailable")},
             }
           }
@@ -1574,12 +1576,14 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
   }
   if array.len(visible) <= 2 {
     array.push(lines, try frame_line_core(doc, frame, kind, out, true,
-      str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed))
+      str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed,
+      struct.borrow(cache, field=stabilize)))
     return result.ok(lines)
   }
   let first_out: string = layer_path(scratch_prefix, 0)
   array.push(lines, try frame_line_core(doc, frame, "FLOAT", str.view(first_out), false,
-    str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed))
+    str.view(base_override), str.view(upper_override), str.view(incoming_override), base_fade_prepassed,
+    struct.borrow(cache, field=stabilize)))
   var layer: u64 = 2
   var previous: string = first_out
   loop {
@@ -1603,7 +1607,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
       key_index = key_index + 1
     }
     var path: string = match source_path(doc, clip) {
-      some(value) => try picture_path(doc, clip, frame, value),
+      some(value) => try picture_path(doc, clip, frame, value, struct.borrow(cache, field=stabilize)),
       none => { return result.err("a visible clip has no online video source") },
     }
     var prepassed: bool = false
@@ -1614,7 +1618,7 @@ fn media_plan(doc: ref<editor.Document>, frame: i64, kind: str, out: str,
         prepassed = true },
       none => {
         let raster: string = preclip_path(scratch_prefix, layer)
-        match try preclip_line(doc, clip, frame, str.view(raster), true) {
+        match try preclip_line(doc, clip, frame, str.view(raster), true, struct.borrow(cache, field=stabilize)) {
           none => { },
           some(line) => {
             array.push(lines, line)
@@ -1662,7 +1666,8 @@ pub type RenderCache = struct {
   title_style: u64,
   title: font.Font,
   caption_px: u64,
-  caption: font.Font
+  caption: font.Font,
+  stabilize: stabilize.PlanCache
 }
 
 pub fn render_cache(fonts: ref<array<string>>) -> RenderCache effects {alloc} {
@@ -1674,7 +1679,8 @@ pub fn render_cache(fonts: ref<array<string>>) -> RenderCache effects {alloc} {
     i = i + 1
   }
   RenderCache {width: 1280, height: 856, subtitle: 0, validated_luts: array.new(), fonts: paths,
-    title_px: 0, title_style: 0, title: font.new(1), caption_px: 0, caption: font.new(1)}
+    title_px: 0, title_style: 0, title: font.new(1), caption_px: 0, caption: font.new(1),
+    stabilize: stabilize.plan_cache()}
 }
 
 pub fn configure_preview(doc: ref<editor.Document>, cache: ref<RenderCache>)

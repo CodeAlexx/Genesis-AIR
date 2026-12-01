@@ -17,6 +17,7 @@ import "app.ai" as app
 import "provider.ai" as provider
 import "timeline_media.ai" as timeline_media
 import "track_keys.ai" as track_keys
+import "stabilize.ai" as stabilize
 
 fn program_signature(document: ref<editor.Document>) -> string effects {alloc} {
   var copy: editor.Document = editor.copy_document(document)
@@ -49,6 +50,8 @@ pub fn images_measured(state: ref<app.App>, width: u32, height: u32, profile: bo
 fn images_with_source(state: ref<app.App>, width: u32, height: u32, profile: bool, previous_source: str)
     -> Images effects {alloc,fs.meta,fs.read,fs.write,process,net,time} {
   var out: array<draw.Surface> = array.new()
+  // Stabilize plans survive between frames (each covers a whole analyzed clip): held here, lent to the frame plan.
+  var kept_plans: stabilize.PlanCache = struct.replace(state, stabilize.plan_cache(), field=stabilize_plans)
   let document: ref<editor.Document> = struct.borrow(state, field=document)
   let monitor_source: u64 = document.monitor_source
   let monitor_frame: i64 = struct.get(struct.borrow(document, field=monitor), field=frame)
@@ -107,8 +110,13 @@ fn images_with_source(state: ref<app.App>, width: u32, height: u32, profile: boo
     var frame_cache: timeline_media.RenderCache = timeline_media.render_cache(
       struct.borrow(state, field=fonts))
     timeline_media.configure_monitor_preview(document, frame_cache, width, height)
-    match timeline_media.frame_plan(document, program_frame, "PREVIEW", str.view(output),
-      str.view(output), frame_cache) {
+    let lent_plans: stabilize.PlanCache = ref.swap(kept_plans, stabilize.plan_cache())
+    let _ = struct.replace(frame_cache, lent_plans, field=stabilize)
+    let planned_frame: result<array<string>,string> = timeline_media.frame_plan(document, program_frame, "PREVIEW",
+      str.view(output), str.view(output), frame_cache)
+    let used_plans: stabilize.PlanCache = struct.replace(frame_cache, stabilize.plan_cache(), field=stabilize)
+    let _ = ref.swap(kept_plans, used_plans)
+    match planned_frame {
       ok(plan_lines) => {
         var lines: array<string> = plan_lines
         // Planning interns editor property names; compare after that deterministic
@@ -134,6 +142,7 @@ fn images_with_source(state: ref<app.App>, width: u32, height: u32, profile: boo
   } else { provider.program_frame(struct.borrow(state, field=provider), visible,
     program_frame, width, height) }
   let program_ns: u64 = if profile {time.monotonic_ns()-program_begin-plan_ns}else{0}
+  let _ = struct.replace(state, kept_plans, field=stabilize_plans)
   array.push(out, provider.take_pixels(program))
   Images {pictures:out,source_ns:source_ns,plan_ns:plan_ns,program_ns:program_ns,source_key:source_key,source_held:source_held,source_frame:monitor_frame,program_frame:program_frame}
 }

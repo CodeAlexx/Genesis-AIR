@@ -46,10 +46,8 @@ fn jitter_analysis(pairs: u64, first: i64) -> string effects {alloc} {
       tracked: 100, inliers: 100, error: 0.0 })
     t = t + 1
   }
-  var stored: string = text.concat("genesis-stabilize 1 ", string.from_int(first))
-  string.append(stored, " 640 360|")
-  string.append(stored, str.view(stab.motions_text(motions)))
-  stored
+  let motions_text: string = stab.motions_text(motions)
+  stabilize.stored_text(first, 640, 360, str.view(motions_text))
 }
 
 fn identity_analysis(pairs: u64) -> string effects {alloc} {
@@ -61,7 +59,8 @@ fn identity_analysis(pairs: u64) -> string effects {alloc} {
       tracked: 100, inliers: 100, error: 0.0 })
     t = t + 1
   }
-  text.concat("genesis-stabilize 1 0 640 360|", str.view(stab.motions_text(motions)))
+  let motions_text: string = stab.motions_text(motions)
+  stabilize.stored_text(0, 640, 360, str.view(motions_text))
 }
 
 fn warp_of(plan: str) -> string effects {alloc} {
@@ -123,15 +122,48 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.wr
   let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(9, 0)))
   let outside: string = match plan_text(doc, 20, root) { ok(v) => v, err(problem) => problem }
   let _ = test.check(suite, text.contains(str.view(outside), "GA_STABILIZE_ANALYSIS"), "Frames outside the analysis are refused")
-  let _ = editor.set_filter_text_param(doc, filter, "motion", "genesis-stabilize 1 0 640 360|stabilize-motion 1 2;1 x")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", "genesis-stabilize 2 0 640 360 7|stabilize-motion 1 2;1 x")
   let damaged: string = match plan_text(doc, 1, root) { ok(v) => v, err(problem) => problem }
   let _ = test.check(suite, text.contains(str.view(damaged), "GA_STABILIZE_ANALYSIS"), "Damaged analysis is refused")
+  // A well-formed analysis whose checksum does not match its motions (edited by hand) is refused too.
+  let good: string = jitter_analysis(59, 0)
+  var tampered: string = text.replace(str.view(good), ";1 1.00000000 0.00000000 -0.04000000", ";1 1.00000000 0.00000000 -0.05000000")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(tampered))
+  let edited: string = match plan_text(doc, 1, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, str.view(tampered) != str.view(good) and text.contains(str.view(edited), "GA_STABILIZE_ANALYSIS"),
+    "An analysis edited without its checksum is refused")
   let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(59, 0)))
   let _ = editor.set_filter_param(doc, filter, "mode", 3.0)
   let invalid: string = match plan_text(doc, 5, root) { ok(v) => v, err(problem) => problem }
   let _ = test.check(suite, not text.contains(str.view(invalid), "WARP:") and not text.contains(str.view(invalid), "PREVIEW"),
     "An out-of-range Motion value is refused")
   let _ = editor.set_filter_param(doc, filter, "mode", 2.0)
+
+  let _ = test.start(suite, "Plan cache: one plan per analysis and controls, the same warps")
+  let _ = editor.set_filter_param(doc, filter, "strength", 1.0)
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(59, 0)))
+  var cache: stabilize.PlanCache = stabilize.plan_cache()
+  var same: bool = true
+  var at: i64 = 0
+  loop {
+    if at >= 60 { break }
+    let cached: stab.Matrix = match stabilize.matrix_cached(doc, filter, at, 30.0, 0.75, cache) { ok(v) => v, err(_) => stab.scale(3.0) }
+    let fresh: stab.Matrix = match stabilize.matrix(doc, filter, at, 30.0, 0.75) { ok(v) => v, err(_) => stab.scale(5.0) }
+    if stabilize.matrix_text(cached) != stabilize.matrix_text(fresh) { same = false }
+    at = at + 1
+  }
+  let _ = test.check(suite, same, "Cached warps equal uncached warps for all 60 frames")
+  let _ = test.eq_i64(suite, cast.wrap(stabilize.plan_misses(cache)), 1, "Sixty frames plan once")
+  let _ = editor.set_filter_param(doc, filter, "smoothness", 0.5)
+  let changed: stab.Matrix = match stabilize.matrix_cached(doc, filter, 5, 30.0, 1.0, cache) { ok(v) => v, err(_) => stab.identity() }
+  let reference: stab.Matrix = match stabilize.matrix(doc, filter, 5, 30.0, 1.0) { ok(v) => v, err(_) => stab.scale(2.0) }
+  let _ = test.check(suite, stabilize.plan_misses(cache) == 2 and stabilize.matrix_text(changed) == stabilize.matrix_text(reference),
+    "A control change plans again")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(59, 1)))
+  let reanalyzed: result<stab.Matrix, string> = stabilize.matrix_cached(doc, filter, 5, 30.0, 1.0, cache)
+  let _ = test.check(suite, stabilize.plan_misses(cache) == 3, "A new analysis plans again")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(59, 0)))
+  let _ = editor.set_filter_param(doc, filter, "smoothness", 1.0)
 
   let _ = test.start(suite, "Compound matrix contract")
   let m: stab.Matrix = match stabilize.matrix(doc, filter, 7, 24.0, 0.5) { ok(v) => v, err(_) => stab.identity() }
