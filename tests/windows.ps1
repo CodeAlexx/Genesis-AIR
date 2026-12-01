@@ -147,7 +147,7 @@ try {
   Write-Host $nativeU16Result.TrimEnd()
   Set-Content -LiteralPath (Join-Path $reports 'native-u16-upload-windows.log') -Value $nativeU16Result
   if (-not $BackgroundOnly) {
-    & python (Join-Path $PSScriptRoot 'audio_clock.py') --library (Join-Path $Bin 'genesis-native-audio.dll') `
+    & python (Join-Path $PSScriptRoot 'audio_clock.py') --library (Join-Path $Bin 'air-pcm-output.dll') `
       --report (Join-Path $reports 'native-audio-clock.json')
     if ($LASTEXITCODE -ne 0) { throw 'Native audio device clock continuity failed.' }
   } else { Write-Host 'Background gate: hardware audio clock check deferred.' }

@@ -407,7 +407,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
   var pointer_y: f64 = 0.0
   var clock_ns: u64 = clock.start()
   var frame_clock: transport_clock.Clock = transport_clock.Clock {remainder: 0.0}
-  var audio_library: option<CAbiLibrary> = match native_audio.open() {
+  var audio_library: option<native_audio.Device> = match native_audio.open() {
     ok(value) => option.some(value),
     err(problem) => { app.set_status(state, str.view(problem))
       option.none() },
@@ -685,7 +685,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
         }
       },
       some(opened) => {
-        var library: CAbiLibrary = opened
+        var library: native_audio.Device = opened
         if endpoint_pending and (endpoint_requested_revision!=state.document_revision or endpoint_requested_media!=state.media_revision or
             endpoint_requested_owner!=state.document.active or (source_playing and not app.endpoint_requested(state)) or (not playing_now and not app.endpoint_requested(state)) or
             endpoint_requested_seek!=state.endpoint_seek_requested or endpoint_requested_end!=state.endpoint_end_requested) {
@@ -1319,7 +1319,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
         state.document_revision == audio_follow_revision and state.media_revision == audio_follow_media and
         not picture_failed {
       match ref.swap(audio_library,option.none()) {none=>{},some(opened)=>{
-        var library: CAbiLibrary = opened
+        var library: native_audio.Device = opened
         var device: native_audio.Clock = native_audio.clock(library)
         if not picture_source and silent_begin!=0 {extend_silent_clock(device,silent_begin,silent_anchor,clock.start())}
         if not device.ok {
@@ -1519,7 +1519,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
       let channel_failed:bool = audio_transport.closed or audio_transport.error_generation == audio_request
       if action == 1 and not picture_failed and not channel_failed {
         match ref.swap(audio_library,option.none()) {none=>{},some(opened)=>{
-          var library:CAbiLibrary = opened
+          var library:native_audio.Device = opened
           let queued:string = native_audio.request(library,"queue",str.view(audio_task_output))
           if queued == "ok" {
             audio_next=audio_task_end
@@ -1557,7 +1557,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
           dirty=true
         }
         match ref.swap(audio_library,option.none()) {none=>{},some(opened)=>{
-          var library:CAbiLibrary = opened
+          var library:native_audio.Device = opened
           let _ = native_audio.request(library,"stop","")
           audio_library=option.some(library)
         },}
@@ -1579,7 +1579,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
         audio_generation == pictures.epoch and state.document_revision == audio_follow_revision and
         state.media_revision == audio_follow_media and picture_queue.pending_frame(pictures,0) >= 0 {
       match ref.swap(audio_library,option.none()) {none=>{},some(opened)=>{
-        var library: CAbiLibrary = opened
+        var library: native_audio.Device = opened
         var device: native_audio.Clock = native_audio.clock(library)
         if not picture_source and silent_begin!=0 {extend_silent_clock(device,silent_begin,silent_anchor,clock.start())}
         if device.ok {
@@ -1748,7 +1748,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
       pause_transport(state,true)
       pause_transport(state,false)
       match ref.swap(audio_library,option.none()) {none=>{},some(opened)=>{
-        var library:CAbiLibrary=opened
+        var library:native_audio.Device=opened
         let _=native_audio.request(library,"stop","")
         audio_library=option.some(library)
       },}
@@ -1848,7 +1848,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
   // Leaving the scope joins every task; stop an export at its next frame instead of
   // holding the closed window open until it finishes.
   if array.len(export_jobs) > 0 { timeline_media.request_export_cancel(str.view(export_cancel)) }
-  match ref.swap(audio_library,option.none()) {none=>{},some(value)=>{var library: CAbiLibrary = value
+  match ref.swap(audio_library,option.none()) {none=>{},some(value)=>{var library: native_audio.Device = value
     let _ = native_audio.request(library,"stop","")
     audio_library=option.some(library)},}
   if audio_request < 18446744073709551615 {
@@ -1874,7 +1874,7 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
   preview_link.close_commands(strip_transport)
   }
   match ref.swap(audio_library, option.none()) {
-    none => {}, some(opened) => { var library: CAbiLibrary = opened
+    none => {}, some(opened) => { var library: native_audio.Device = opened
       native_audio.close(library) },
   }
   provider.shutdown(struct.borrow(state, field=provider))
@@ -2231,7 +2231,7 @@ pub fn endpoint_failure(state:ref<app.App>,detail:str) -> unit effects {alloc} {
   struct.set(struct.borrow(struct.borrow(state,field=document),field=program),false,field=playing)
   app.set_status(state,detail)
 }
-fn fail_program_endpoint(state:ref<app.App>,library:ref<CAbiLibrary>,transport:ref<preview_link.Link>,preroll:ref<PcmPreroll>,root:str,output:str,request:ref<u64>,generation:u64,detail:str) -> unit effects {alloc,fs.write,net,time,ffi} {
+fn fail_program_endpoint(state:ref<app.App>,library:ref<native_audio.Device>,transport:ref<preview_link.Link>,preroll:ref<PcmPreroll>,root:str,output:str,request:ref<u64>,generation:u64,detail:str) -> unit effects {alloc,fs.write,net,time,ffi} {
   endpoint_failure(state,detail)
   let _=native_audio.request(library,"stop","")
   let previous:u64=ref.swap(request,0)

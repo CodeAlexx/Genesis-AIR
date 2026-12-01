@@ -43,13 +43,24 @@ MMRESULT WINAPI driver_position(HWAVEOUT, LPMMTIME value, UINT size) {
 #define waveOutOpen open_driver
 #define waveOutReset reset_driver
 #define waveOutClose close_driver
-#include "../windows/native_audio.cpp"
+// The provider moved to AIR (toolkits/pcm-output); the build passes its exact source path.
+#include GENESIS_PCM_OUTPUT_SOURCE
 #undef waveOutGetPosition
 #undef timeBeginPeriod
 #undef timeEndPeriod
 #undef waveOutOpen
 #undef waveOutReset
 #undef waveOutClose
+
+// The former Genesis operation names, mapped onto the provider exports.
+static const char *air_genesis_audio(const char *operation, const char *) {
+  if (!std::strcmp(operation, "clock")) return air_pcm_output_clock();
+  if (!std::strcmp(operation, "levels")) return air_pcm_output_levels();
+  if (!std::strcmp(operation, "start")) return air_pcm_output_start(48000, 2, "", "");
+  if (!std::strcmp(operation, "stop")) return air_pcm_output_stop();
+  if (!std::strcmp(operation, "timer-resolution")) return air_pcm_output_timer_resolution();
+  return "[AIR_PCM_OPERATION]";
+}
 
 namespace {
 void expect(bool condition, const char *label) {
@@ -98,11 +109,11 @@ int main() {
   clock_at(TIME_BYTES, 128, 4294967328, "switch back to byte units");
   clock_at(TIME_SAMPLES, 33, 4294967329, "switch back to sample units");
   reported_type = TIME_SMPTE;
-  expect(std::strstr(air_genesis_audio("clock", ""), "[GA_AUDIO_CLOCK]") != nullptr,
+  expect(std::strstr(air_genesis_audio("clock", ""), "[AIR_PCM_CLOCK]") != nullptr,
          "unsupported clock type has a code");
   clock_at(TIME_SAMPLES, 34, 4294967330, "unsupported type preserves valid state");
   reported_status = MMSYSERR_ERROR;
-  expect(std::strstr(air_genesis_audio("clock", ""), "[GA_AUDIO_CLOCK]") != nullptr,
+  expect(std::strstr(air_genesis_audio("clock", ""), "[AIR_PCM_CLOCK]") != nullptr,
          "driver failure has a code");
   clock_at(TIME_SAMPLES, 35, 4294967331, "driver failure preserves valid state");
   restart();
@@ -123,7 +134,7 @@ int main() {
   restart();
   clock_at(TIME_SAMPLES, 0, 0, "restart clears counter epochs");
   device = nullptr;
-  expect(std::strstr(air_genesis_audio("clock", ""), "[GA_AUDIO_CLOSED]") != nullptr,
+  expect(std::strstr(air_genesis_audio("clock", ""), "[AIR_PCM_CLOSED]") != nullptr,
          "closed device retains coded refusal");
   expect(std::strcmp(air_genesis_audio("timer-resolution", ""), "0") == 0,
          "idle device requests no timer precision");
@@ -138,7 +149,7 @@ int main() {
   expect(std::strcmp(air_genesis_audio("stop", ""), "ok") == 0 && timer_ends == 2,
          "repeated stop cannot over-release timer precision");
   open_status = MMSYSERR_ERROR;
-  expect(std::strstr(air_genesis_audio("start", ""), "[GA_AUDIO_DEVICE]") != nullptr &&
+  expect(std::strstr(air_genesis_audio("start", ""), "[AIR_PCM_DEVICE]") != nullptr &&
          timer_begins == 2 && timer_ends == 2 && device == nullptr,
          "failed device opening never requests timer precision");
   open_status = MMSYSERR_NOERROR;

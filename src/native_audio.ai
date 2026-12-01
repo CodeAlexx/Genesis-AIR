@@ -1,44 +1,63 @@
+// Genesis' audio device: AIR's std.media.pcm_output (provider air-pcm-output, Windows waveOut,
+// Linux PulseAudio/PipeWire) at 48 kHz stereo 16-bit. The operation/reply strings and the
+// GA_AUDIO_* codes the window, profiles and tests read are unchanged; provider codes
+// [AIR_PCM_X] are reported as [GA_AUDIO_X].
 module genesis.native_audio
-import std.cabi as foreign
 import std.text as text
+import std.path as path
+import std.media.pcm_output as pcm
+pub type Device = struct {output: pcm.Output}
 pub type Clock = struct {ok: bool, samples: u64, queued: u64, error: string}
 pub type Levels = struct {ok: bool, left: f64, right: f64, error: string}
-pub fn open() -> result<CAbiLibrary,string> effects {alloc, ffi} {
-  match foreign.open_package("genesis-native-audio") { ok(value) => result.ok(value), err(problem) => result.err(text.copy(problem.message)), }
-}
-pub fn request(library: ref<CAbiLibrary>, operation: str, path: str) -> string effects {alloc, ffi} {
-  let answer: result<string,cabi.error> = cabi.call(library, operation, path, symbol="air_genesis_audio", max_bytes=2048)
-  match answer {
-    ok(value) => value, err(problem) => text.concat("[GA_AUDIO_ABI] ", problem.message),
+fn coded(problem: str) -> string effects {alloc} { text.replace(problem, "[AIR_PCM_", "[GA_AUDIO_") }
+// The provider package (AIR_CABI_PATH, AIR_APP_ROOT/lib/air-cabi, Windows: beside the executable),
+// else Linux builds' build/air-pcm-output.so beside the application binary.
+pub fn open() -> result<Device,string> effects {alloc, ffi, fs.meta, fs.read} {
+  match pcm.open() {
+    ok(value) => { return result.ok(Device {output: value}) },
+    err(problem) => {
+      match sys.executable_path() {
+        ok(executable) => {
+          let beside: string = path.join(str.view(path.dirname(str.view(executable))), "air-pcm-output.so")
+          match pcm.open_with(str.view(beside)) { ok(value) => { return result.ok(Device {output: value}) }, err(_) => {}, }
+        },
+        err(_) => {},
+      }
+      result.err(coded(str.view(problem)))
+    },
   }
 }
-pub fn clock(library: ref<CAbiLibrary>) -> Clock effects {alloc, ffi} {
-  let reply: string = request(library, "clock", "")
-  var fields: array<string> = text.split(str.view(reply), " ")
-  if array.len(fields) == 2 {
-    let samples: option<u64> = text.parse_u64(str.view(array.borrow(fields, 0)))
-    let queued: option<u64> = text.parse_u64(str.view(array.borrow(fields, 1)))
-    match samples { none => {}, some(samples) => match queued {
-      none => {}, some(queued) => { return Clock {ok: true, samples: samples, queued: queued, error: string.new()} },
-    }, }
-  }
-  Clock {ok: false, samples: 0, queued: 0, error: reply}
+fn reply(outcome: result<unit,string> own) -> string effects {alloc} {
+  match outcome { ok(_) => string.copy("ok"), err(problem) => coded(str.view(problem)), }
 }
-pub fn levels(library: ref<CAbiLibrary>) -> Levels effects {alloc, ffi} {
-  let reply: string = request(library, "levels", "")
-  var fields: array<string> = text.split(str.view(reply), " ")
-  if array.len(fields) == 2 {
-    let left: option<f64> = text.parse_f64(str.view(array.borrow(fields, 0)))
-    let right: option<f64> = text.parse_f64(str.view(array.borrow(fields, 1)))
-    match left { none => {}, some(left) => match right {
-      none => {}, some(right) => { return Levels {ok: true, left: left, right: right, error: string.new()} },
-    }, }
+// "start" (48 kHz stereo on the system default output, or AIR_PCM_OUTPUT_DEVICE), "stop",
+// "queue" PATH (16-bit stereo 48 kHz WAV) and "timer-resolution" answer "ok", "1"/"0" or a code.
+pub fn request(device: ref<Device>, operation: str, path: str) -> string effects {alloc, ffi} {
+  if str.eq(operation, "start") {
+    var o: pcm.Options = pcm.options()
+    o.name = string.copy("Genesis AIR")
+    return reply(pcm.start(struct.borrow(device, field=output), o))
   }
-  Levels {ok: false, left: 0.0, right: 0.0, error: reply}
+  if str.eq(operation, "stop") { pcm.stop(struct.borrow(device, field=output))
+    return string.copy("ok") }
+  if str.eq(operation, "queue") { return reply(pcm.queue_wav(struct.borrow(device, field=output), path)) }
+  if str.eq(operation, "timer-resolution") { return string.copy(if pcm.timer_resolution(struct.borrow(device, field=output)) {"1"} else {"0"}) }
+  string.copy("[GA_AUDIO_OPERATION] Unknown audio operation")
 }
-pub fn close(library: CAbiLibrary own) -> unit effects {alloc, ffi} {
-  var owned: CAbiLibrary = library
-  let _ = request(owned, "stop", "")
-  let _ = foreign.close(owned)
-  ()
+pub fn clock(device: ref<Device>) -> Clock effects {alloc, ffi} {
+  match pcm.clock(struct.borrow(device, field=output)) {
+    ok(value) => Clock {ok: true, samples: value.samples, queued: value.queued, error: string.new()},
+    err(problem) => Clock {ok: false, samples: 0, queued: 0, error: coded(str.view(problem))},
+  }
+}
+pub fn levels(device: ref<Device>) -> Levels effects {alloc, ffi} {
+  match pcm.levels(struct.borrow(device, field=output)) {
+    ok(value) => Levels {ok: true, left: value.left, right: value.right, error: string.new()},
+    err(problem) => Levels {ok: false, left: 0.0, right: 0.0, error: coded(str.view(problem))},
+  }
+}
+pub fn close(device: Device own) -> unit effects {alloc, ffi} {
+  var owned: Device = device
+  pcm.stop(struct.borrow(owned, field=output))
+  ()  // dropping the device releases the provider library
 }
