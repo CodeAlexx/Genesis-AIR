@@ -4389,14 +4389,38 @@ fn render_session(doc: ref<editor.Document>, child: ref<Child>, reader: ref<proc
                   sounds: ref<array<string>>, cache_directory: str)
                   -> result<unit,string> effects {alloc, fs.meta, fs.read, fs.write, process, time} {
   var accepted:EndpointPlan=try endpoint_plan(doc,"",output)
+  // An explicit Mark Out inside the authored program needs no actual EOF: the worker commits
+  // only that sample window (each clip still processed from its own start, so the samples are
+  // the complete-commit samples) and stops decoding there.
+  let program:editor.Transport=doc.program
+  let window_start:i64=audio_sample_frame(if program.mark_in>=0 {program.mark_in}else{0},fps)
+  let window_end:i64=audio_sample_frame(program.mark_out,fps)
+  var ranged:bool=program.mark_out>=0 and window_end>window_start and window_end<=accepted.end.authored and
+    array.len(struct.borrow(accepted,field=lines))>0
+  // Effect tails are found only by rendering to EOF: a window that a tail could reach keeps
+  // the complete commit.
+  var tail_at:u64=0
+  loop {if tail_at>=array.len(struct.borrow(struct.borrow(accepted,field=end),field=roots)) {break}
+    let root:ref<endpoint.Root> =array.borrow(struct.borrow(struct.borrow(accepted,field=end),field=roots),tail_at)
+    if root.tail and root.body<window_end and root.body+240003>window_start {ranged=false}
+    tail_at=tail_at+1
+  }
   var warm:u64=0
   loop {if warm>=array.len(struct.borrow(accepted,field=lines)) {break}
-    let line:string=nested_audio_runtime_line(array.borrow(struct.borrow(accepted,field=lines),warm),cache_directory)
+    var line:string=nested_audio_runtime_line(array.borrow(struct.borrow(accepted,field=lines),warm),cache_directory)
+    if ranged and str.eq(str.view(line),"NESTCOMMIT") {
+      line=endpoint.fields(["NESTCOMMIT",string.from_int(window_start),string.from_int(window_end)])
+    }
     let _=try export_command(child,reader,str.view(line),cancel)
     warm=warm+1
   }
   struct.set(struct.borrow(accepted,field=end),0,field=generation)
-  let _=try query_endpoint(child,reader,struct.borrow(accepted,field=end),"",1,cancel)
+  if ranged {
+    // No tail reaches the window, so every root's audible span inside it is its authored body.
+    struct.set(struct.borrow(accepted,field=end),window_end,field=actual)
+  }else{
+    let _=try query_endpoint(child,reader,struct.borrow(accepted,field=end),"",1,cancel)
+  }
   let range:editor.Transport=editor.export_range_until(doc,accepted.end.frames)
   if range.mark_out<=range.mark_in {return result.err("[GA_EXPORT_RANGE] the export range is empty")}
   let audio_start:i64=audio_sample_frame(range.mark_in,fps)

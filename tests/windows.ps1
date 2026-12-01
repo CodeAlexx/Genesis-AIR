@@ -324,6 +324,9 @@ try {
       --client (Join-Path $Bin 'genesis-automation-pulls.exe') --worker $worker `
       --report (Join-Path $reports 'audio-automation-equality.json')
     if ($LASTEXITCODE -ne 0) { throw 'Automation playback/scrub/export PCM equality failed.' }
+    & python (Join-Path $PSScriptRoot 'audio_range_export.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') --worker $worker `
+      --report (Join-Path $reports 'audio-range-export.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Marked export range preparation PCM equality failed.' }
     & python (Join-Path $PSScriptRoot 'audio_nested.py') --binary (Join-Path $Bin 'Genesis-AIR.exe') `
       --client (Join-Path $Bin 'genesis-audio-nested.exe') --worker $worker `
       --report (Join-Path $reports 'audio-nested.json')
