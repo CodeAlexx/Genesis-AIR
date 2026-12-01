@@ -1,8 +1,8 @@
 # R24: complex scripts, right-to-left layout and richer title typography (2026-11-30)
 
-Lane E of the 2026-11-30 Genesis push. Built and measured on Linux against lane A's current-AIR
-toolchain (work/gen-A) with lane E's AIR text stack overlaid (AIR branch work/gen-E); the final
-build follows the SDK landing. Windows checks still to run are listed at the end.
+Lane E of the 2026-11-30 Genesis push. Built and measured on Linux against AIR main 709a25393
+(the SDK landing) plus lane E's AIR branch work/gen-E, on top of lane A's Genesis port da371d9.
+Windows checks still to run are listed at the end.
 
 ## What changed
 
@@ -67,6 +67,9 @@ Genesis (work/E, Linux, gen-A toolchain + gen-E overlay, shared media worker):
 |---|---|
 | `tests/title_layout.ai` (stage 1) | 20 cases, 22 checks pass: visual order of Hebrew, mixed, numbers, brackets (mirrored glyph), lam-alef, points, Devanagari i-matra; kerning, tracking, line spacing, right/start alignment for RTL and LTR, forced direction, wrap, outline colour, shadow softness, gradient, refusal of an uncovered character — each against a render without the control |
 | `tests/title_complex_scripts.py` (preview + lossless export, preview equals fitted master within 2 codes in every case) | 27/27: ink width vs Pillow+libraqm (HarfBuzz/FriBidi) — Arabic 426 px vs 437.9 (unshaped 617), Devanagari 354 vs 352.0 (unshaped 461), mixed Latin/Arabic 628 vs 633.8 (unshaped 691), Hebrew with points 448 vs 458.9; kerning 421 vs 459 px off; tracking +75 px (expected 75.7); line spacing +79 px (expected 78.7); start/end alignment of Hebrew at X ±7 px; forced right-to-left; wrap to rows within 0.3 of the width; red outline 8,616 px vs 0; soft shadow 23,101 partial pixels vs 1,149; shadow opacity 0.5 darkest 40 = half of the background; gradient red→blue; keyed tracking 260→327 px; ten coded refusals with no output file |
+| `tests/title_typography.py` (R23 gate, unchanged) | 17/17 on Linux, including Italic and seven-family distinctness; control: main f38dcb8's binary fails it at Italic on the same machine (no DejaVu Sans Oblique installed) |
+| `tests/filter_titles.py` | ordered titles within 0.00001392 of the independent formulas; four camera titles within 0/65535 |
+| Interactive, Xvfb, real worker | Arabic + Devanagari + Hebrew-with-points + Latin title with gradient, red outline and soft shadow shown in the Program monitor in visual order; ten clicks on Tracking + (1 → 6) widened the shown title from 373 to 409 monitor pixels; the inspector lists every new control |
 | Inspector, headless, controls, keyframe controls | 266 inspector checks (multi-row title placement now through the new path), 158 headless facts, 789 control clicks across 4 tabs with no overlaps, 469 keyframe checks: pass |
 
 ## Not included
@@ -74,3 +77,17 @@ Genesis (work/E, Linux, gen-A toolchain + gen-E overlay, shared media worker):
 Per-character styling within a row, choosing an arbitrary font file from the inspector, animated
 text presets, hyphenation and justification, vertical text, and the Thai/Khmer/Myanmar/USE shapers
 (those scripts render through the default shaper).
+
+## Windows checks still needed
+
+1. Build with MSVC (`build-windows.ps1 -RunTests`) and run `genesis-title-layout.exe`, `title_complex_scripts.py` and
+   `title_typography.py` with the Windows worker. Default titles are not byte-identical to R19-R23 receipts (kerning,
+   scaled shadow); `title_typography.py --baseline` is expected to differ.
+2. Confirm the Windows faces the chain names: `segoeui.ttf` (Latin, Arabic, Hebrew), `Nirmala.ttf` (Devanagari; some
+   Windows 11 builds ship `Nirmala.ttc`, which is not in the list), `seguiemj.ttf`; look at Arabic, Hebrew with points
+   and Devanagari titles and captions in the Program monitor and in an exported master.
+3. Pillow with libraqm on the Windows test machine for the width oracle (without it those four cases only check that
+   ink is drawn, and say so in the report).
+4. HiDPI: the inspector Current row and the title prompt with Arabic/Hebrew text at 150 % and 200 % scale (glyphs follow a
+   transformed origin; measured only at 100 % here), caret movement in a right-to-left draft.
+
