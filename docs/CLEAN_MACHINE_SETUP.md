@@ -26,7 +26,10 @@ same 18 passing gates and 1 BLOCKED (no worker) as the lane A baseline; `--stage
 3-second H.264/AAC clip: 90 frames probed, program preview, 24-frame MP4 and waveform written, no
 worker left behind. HOME-level caches used: only `~/.cargo/registry`; no ccache/sccache. The test
 stage runs without a worker (`GENESIS_GCOMPOSE` unset); `--stage smoke` needs an OpenCL device.
-Once air-sdk.conf pins AIR main, the same script clones main at that commit (it reads the pin).
+Second proof, 2026-12-01, with air-sdk.conf pinning AIR main 709a25393 (Genesis cloned from the
+local repository at lane G's branch, `GENESIS_REPO=file://... --ref work/G`; AIR and the worker from
+GitHub): clone 44 s, airc 112 objects in 96 s, worker 12 s, Genesis 30 s, `run_tests.py` output
+line-for-line identical to the first proof.
 
 ## Windows: checklist (UNVERIFIED: written on Linux, not yet run on a clean Windows machine)
 
