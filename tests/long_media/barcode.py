@@ -47,7 +47,7 @@ def frames(path, rect=None, strip_fraction=None, ffmpeg="ffmpeg", start=None, du
     if duration is not None:
         command += ["-t", str(duration)]
     # Shrink each cell to its inner half before averaging so edge ringing cannot reach it.
-    command += ["-map", "0:v:0", "-vf", f"crop={w}:{strip}:{x}:{y},scale=96:8:flags=area,crop=96:8:0:0,format=gray",
+    command += ["-map", "0:v:0", "-fps_mode", "passthrough", "-vf", f"crop={w}:{strip}:{x}:{y},scale=96:8:flags=area,crop=96:8:0:0,format=gray",
                 "-f", "rawvideo", "-pix_fmt", "gray", "-"]
     process = subprocess.Popen(command, stdout=subprocess.PIPE)
     size = 96 * 8

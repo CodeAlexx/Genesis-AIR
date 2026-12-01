@@ -42,9 +42,21 @@ fn rate(value: str) -> f64 effects {alloc} {
   decimal(array.borrow(parts, 0)) / denominator
 }
 
+// The picture rate frames are counted in. A constant-rate stream's r_frame_rate is its exact
+// nominal rate (60000/1001); avg_frame_rate is frames / stream duration and drifts when the
+// container rounded the timestamps (a millisecond container gives 59.940089 for 60000/1001
+// video), so it is used only when the two disagree by more than 0.1%: then the stream is truly
+// variable-rate and r_frame_rate is only its timestamp granularity, not a picture rate.
+pub fn picture_rate(nominal: f64, average: f64) -> f64 effects {} {
+  if nominal <= 0.0 or nominal >= 1000.0 { return average }
+  if average <= 0.0 { return nominal }
+  let ratio: f64 = nominal / average
+  if ratio > 0.999 and ratio < 1.001 { nominal } else { average }
+}
+
 pub fn probe(binary: str, source: str) -> result<Info, string> effects {alloc, process, time} {
   let raw: string = try invoke([string.copy(binary), "-v", "error", "-show_entries",
-    "stream=codec_type,width,height,avg_frame_rate,nb_frames,duration:format=duration",
+    "stream=codec_type,width,height,r_frame_rate,avg_frame_rate,nb_frames,duration:format=duration",
     "-of", "json", string.copy(source)])
   var document: json.Document = match json.parse(raw) {
     ok(value) => value, err(_) => { return result.err("[GA_PROBE_REPLY] FFprobe returned invalid JSON") },
@@ -72,7 +84,8 @@ pub fn probe(binary: str, source: str) -> result<Info, string> effects {alloc, p
           struct.set(info, true, field=video)
           struct.set(info, field_number(document, stream, "width"), field=width)
           struct.set(info, field_number(document, stream, "height"), field=height)
-          let fps: f64 = rate(field_text(document, stream, "avg_frame_rate"))
+          let fps: f64 = picture_rate(rate(field_text(document, stream, "r_frame_rate")),
+            rate(field_text(document, stream, "avg_frame_rate")))
           if fps > 0.0 and fps < 1000.0 { struct.set(info, fps, field=fps) }
           match text.parse_i64(field_text(document, stream, "nb_frames")) {
             some(frames) => { if frames > 0 { struct.set(info, frames, field=frames) } }, none => {},

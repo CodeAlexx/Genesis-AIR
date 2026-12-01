@@ -1,0 +1,27 @@
+module genesis.tests.picture_rate
+import std.testing as test
+import "../src/ffmpeg.ai" as ffmpeg
+
+// The probe's picture rate: r_frame_rate for constant-rate streams (exact rational), the
+// average for variable-rate streams, never a rate derived from rounded timestamps.
+pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.write, io.write, time} {
+  var suite: test.Suite = test.suite("Probe picture rate", false)
+  let ntsc: f64 = 60000.0 / 1001.0
+  let _ = test.start(suite, "Constant-rate streams use the nominal rate")
+  let _ = test.check(suite, ffmpeg.picture_rate(ntsc, 53946500.0 / 900007.0) == ntsc,
+    "millisecond-rounded 60000/1001 (avg 59.940089) keeps 60000/1001")
+  let _ = test.check(suite, ffmpeg.picture_rate(60.0, 60.0) == 60.0, "exact 60 stays 60")
+  let _ = test.check(suite, ffmpeg.picture_rate(ntsc, ntsc) == ntsc, "exact 60000/1001 stays")
+  let _ = test.check(suite, ffmpeg.picture_rate(24000.0 / 1001.0, 23.9761) == 24000.0 / 1001.0,
+    "rounded 23.976 keeps 24000/1001")
+  let _ = test.start(suite, "Variable-rate streams use the average")
+  let _ = test.check(suite, ffmpeg.picture_rate(90000.0, 29.5) == 29.5, "timestamp granularity is not a picture rate")
+  let _ = test.check(suite, ffmpeg.picture_rate(60.0, 41.2) == 41.2, "a phone capture averaging 41.2 keeps 41.2")
+  let _ = test.check(suite, ffmpeg.picture_rate(30.0, 30.06) == 30.06, "0.2% apart is variable")
+  let _ = test.start(suite, "Missing rates")
+  let _ = test.check(suite, ffmpeg.picture_rate(0.0, 25.0) == 25.0, "no nominal rate uses the average")
+  let _ = test.check(suite, ffmpeg.picture_rate(25.0, 0.0) == 25.0, "no average uses the nominal rate")
+  let _ = test.check(suite, ffmpeg.picture_rate(1000.0, 30.0) == 30.0, "an implausible nominal rate uses the average")
+  let _ = test.done(suite)
+  test.conclude(suite, "", 32)
+}
