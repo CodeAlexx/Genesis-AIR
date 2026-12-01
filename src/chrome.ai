@@ -22,6 +22,7 @@ import "layout.ai" as layout
 import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "typeface.ai" as typeface
+import "stabilize.ai" as stabilize
 
 // ---------------------------------------------------------------------------
 // How a control is drawn.
@@ -137,6 +138,7 @@ pub fn act_filter_up() -> u32 effects {} { 74 }
 pub fn act_filter_down() -> u32 effects {} { 75 }
 pub fn act_filter_page() -> u32 effects {} { 76 }
 pub fn act_filter_value() -> u32 effects {} { 77 }
+pub fn act_filter_analyze() -> u32 effects {} { 78 }
 
 pub fn act_param_dec() -> u32 effects {} { 80 }
 pub fn act_param_inc() -> u32 effects {} { 81 }
@@ -777,7 +779,12 @@ pub fn params_for(kind: str) -> array<Spec> effects {alloc} {
   }
   else if str.eq(kind, "timer") { sp(out, "size", "Size", 4.0, 200.0, 2.0, 36.0) }
   else if str.eq(kind, "denoise") { sp(out, "amount", "Amount", 0.0, 1.0, 0.02, 0.3) }
-  else if str.eq(kind, "stabilize") { sp(out, "strength", "Strength", 0.0, 1.0, 0.02, 0.5) }
+  else if str.eq(kind, "stabilize") {
+    sp(out, "strength", "Strength", 0.0, 1.0, 0.02, 0.5)
+    sp(out, "mode", "Motion", 0.0, 2.0, 1.0, 1.0)
+    sp(out, "smoothness", "Smoothness s", 0.0, 10.0, 0.1, 1.0)
+    sp(out, "crop", "Crop", 0.0, 0.45, 0.01, 0.1)
+  }
   else if str.eq(kind, "lut3d") { sp(out, "amount", "Amount", 0.0, 1.0, 0.02, 1.0) }
   else if str.eq(kind, "speed") { sp(out, "rate", "Rate", 0.1, 4.0, 0.05, 1.0) }
   else if str.eq(kind, "gain") { sp(out, "level", "Gain dB", -60.0, 12.0, 0.5, 0.0) }
@@ -1136,13 +1143,27 @@ fn kind_section(out: ref<array<Control>>, area: layout.Rect, top: f64,
       cursor = text_row(out, area, cursor, "Alignment", str.view(align))
     }
   }
+  if id != 0 and str.eq(kind, "stabilize") {
+    var analyze: Control = button(act_filter_analyze(), "Analyze",
+      layout.rect(area.left + 4.0, cursor, area.right - 4.0, cursor + row_height()), false)
+    struct.set(analyze, domain_filter(), field=domain)
+    struct.set(analyze, id, field=target)
+    let _ = ref.swap(struct.borrow(analyze, field=kind), string.copy(kind))
+    array.push(out, analyze)
+    cursor = cursor + row_height()
+    let state_text: string = stabilize.status(doc, id)
+    cursor = text_row(out, area, cursor, "Analysis", str.view(state_text))
+    let motion: string = stabilize.mode_name(editor.filter_param(doc, id, "mode", 1.0))
+    cursor = text_row(out, area, cursor, "Motion", str.view(motion))
+  }
   var index: u64 = 0
   loop {
     if index >= array.len(specs) { break }
     let spec: ref<Spec> = array.borrow(specs, index)
     let owned_name: string = string.copy(str.view(struct.borrow(spec, field=name)))
     let owned_label: string = string.copy(str.view(struct.borrow(spec, field=label)))
-    let fallback: f64 = struct.get(spec, field=fallback)
+    let fallback: f64 = if id != 0 and str.eq(kind, "stabilize") and str.eq(str.view(owned_name), "strength") {
+      stabilize.strength_default(doc, id) } else { struct.get(spec, field=fallback) }
     let base: f64 = if id == 0 { fallback }
       else { editor.filter_param(doc, id, str.view(owned_name), fallback) }
     let value: f64 = if id == 0 { base } else {

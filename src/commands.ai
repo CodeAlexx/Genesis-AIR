@@ -11,6 +11,7 @@ module genesis.commands
 
 import std.editor as editor
 import std.editor_io as editor_io
+import std.draw as draw
 import std.curve as curve
 import std.math as math
 import std.files as files
@@ -24,6 +25,7 @@ import "timeline_media.ai" as timeline_media
 import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "linked_media.ai" as linked_media
+import "stabilize.ai" as stabilize
 
 pub type Result = struct { ok: bool, message: string, value: u64 }
 
@@ -1136,6 +1138,115 @@ pub fn set_filter_text_param(state: ref<app.App>, filter: u64, name: str, value:
   if not editor.set_filter_text_param(candidate, filter, name, value) or not commit_filter_candidate(state,candidate) {
     return refused("[GA_AUDIO_CONTEXT] Text parameter is incompatible with retained audio processing history")}
   done("text parameter set", filter)
+}
+
+// What a stabilize filter measures: the frames its clip shows (source frames, or child-sequence frames of a
+// compound clip) and, for a media clip, the source picture.
+type StabilizeTarget = struct { nested: u64, first: i64, last: i64, source: string, width: u32, height: u32 }
+
+fn stabilize_target(doc: ref<editor.Document>, filter: u64) -> result<StabilizeTarget, string> effects {alloc} {
+  let slot: u64 = match editor.filter_slot(doc, filter) { none => { return result.err("no such filter") }, some(v) => v }
+  let kind: string = editor.filter_kind(doc, filter)
+  if not str.eq(str.view(kind), "stabilize") { return result.err("[GA_STABILIZE_TARGET] Not a stabilize filter") }
+  let clip_id: u64 = struct.get(array.borrow(struct.borrow(doc, field=filters), slot), field=clip)
+  let clip: editor.Clip = match editor.clip(doc, clip_id) { none => { return result.err("no such clip") }, some(v) => v }
+  if clip.length < 2 { return result.err("[GA_STABILIZE_RANGE] The clip needs at least two frames") }
+  var first: i64 = 0
+  var last: i64 = 0
+  var at: i64 = clip.start
+  loop {
+    if at >= clip.start + clip.length { break }
+    let frame: i64 = if clip.nested != 0 { try timeline_media.nested_picture_frame(doc, clip, at) }
+      else { timeline_media.source_frame(doc, clip, at) }
+    if at == clip.start or frame < first { first = frame }
+    if at == clip.start or frame > last { last = frame }
+    at = at + 1
+  }
+  if last <= first { return result.err("[GA_STABILIZE_RANGE] The clip needs at least two different frames") }
+  if last - first > 1000000 { return result.err("[GA_STABILIZE_RANGE] The clip is too long to analyze") }
+  if clip.nested != 0 {
+    return result.ok(StabilizeTarget { nested: clip.nested, first: first, last: last, source: string.new(), width: 0, height: 0 })
+  }
+  let source_slot: u64 = match editor.source_slot(doc, clip.source) {
+    none => { return result.err("[GA_STABILIZE_SOURCE] The clip has no source") }, some(v) => v,
+  }
+  let source: ref<editor.Source> = array.borrow(struct.borrow(doc, field=sources), source_slot)
+  if not source.online or not source.has_video {
+    return result.err("[GA_STABILIZE_SOURCE] The clip's video source is offline")
+  }
+  result.ok(StabilizeTarget { nested: 0, first: first, last: last,
+    source: string.copy(str.view(struct.borrow(source, field=path))), width: source.width, height: source.height })
+}
+
+// Measure the camera motion of a stabilized clip and store it in the filter (undoable). A media clip is measured
+// on every source frame it shows (reduced source frames); a compound clip on every child-sequence frame it shows
+// (reduced completed group pictures). Preview and export then read the same stored analysis.
+pub fn analyze_stabilize(state: ref<app.App>, filter: u64) -> Result
+    effects {alloc, fs.meta, fs.read, fs.write, net, process, time} {
+  var target: StabilizeTarget = match stabilize_target(struct.borrow(state, field=document), filter) {
+    ok(v) => v, err(problem) => { return refused(str.view(problem)) },
+  }
+  if not provider.available(struct.borrow(state, field=provider)) or
+     provider.kind_fake() == struct.get(struct.borrow(state, field=provider), field=kind) {
+    return refused("[GA_STABILIZE_WORKER] Analysis needs the media worker")
+  }
+  var stored: string = string.new()
+  if target.nested != 0 {
+    var cache: timeline_media.RenderCache = timeline_media.render_cache(struct.borrow(state, field=fonts))
+    timeline_media.configure_preview(struct.borrow(state, field=document), cache)
+    let size: stabilize.Header = match stabilize.analysis_size(cache.width, cache.height) {
+      some(v) => v, none => { return refused("[GA_STABILIZE_SOURCE] The sequence picture size is too small") },
+    }
+    var analyzer: stabilize.Analyzer = stabilize.analyzer(size.width, size.height)
+    // A private scratch name: the preview task owns preview_path.
+    let output: string = path.join(str.view(provider.media_root(struct.borrow(state, field=provider))),
+      "stabilize-analysis")
+    var frame: i64 = target.first
+    loop {
+      if frame > target.last { break }
+      var lines: array<string> = match timeline_media.group_picture_plan(struct.borrow(state, field=document),
+          target.nested, frame, "PREVIEW", str.view(output), str.view(output), cache) {
+        ok(v) => v, err(problem) => { return refused(str.view(problem)) },
+      }
+      var picture: provider.Frame = provider.program_plan(struct.borrow(state, field=provider), lines,
+        size.width, size.height, cache.width, cache.height)
+      timeline_media.cleanup_plan(str.view(output))
+      if not provider.frame_ok(picture) { return refused(str.view(provider.frame_detail(picture))) }
+      var pixels: draw.Surface = provider.take_pixels(picture)
+      if pixels.width != size.width or pixels.height != size.height {
+        return refused("[GA_STABILIZE_DECODE] A compound picture has the wrong analysis size")
+      }
+      let rgba: bytes = draw.surface_rgba(pixels)
+      match stabilize.push(analyzer, bytes.view(rgba)) { ok(_) => {}, err(problem) => { return refused(str.view(problem)) } }
+      frame = frame + 1
+    }
+    stored = match stabilize.finish(analyzer, target.first) { ok(v) => v, err(problem) => { return refused(str.view(problem)) } }
+  } else {
+    let size: stabilize.Header = match stabilize.analysis_size(target.width, target.height) {
+      some(v) => v, none => { return refused("[GA_STABILIZE_SOURCE] The source picture size is unknown or too small") },
+    }
+    var analyzer: stabilize.Analyzer = stabilize.analyzer(size.width, size.height)
+    var frame: i64 = target.first
+    loop {
+      if frame > target.last { break }
+      var shot: provider.Frame = provider.source_frame(struct.borrow(state, field=provider),
+        str.view(struct.borrow(target, field=source)), frame, size.width, size.height)
+      if not shot.ok or shot.width != size.width or shot.height != size.height {
+        return refused("[GA_STABILIZE_DECODE] A source frame could not be decoded for analysis")
+      }
+      var pixels: draw.Surface = provider.take_pixels(shot)
+      let rgba: bytes = draw.surface_rgba(pixels)
+      match stabilize.push(analyzer, bytes.view(rgba)) { ok(_) => {}, err(problem) => { return refused(str.view(problem)) } }
+      frame = frame + 1
+    }
+    stored = match stabilize.finish(analyzer, target.first) { ok(v) => v, err(problem) => { return refused(str.view(problem)) } }
+  }
+  var landed: Result = set_filter_text_param(state, filter, "motion", str.view(stored))
+  if not landed.ok { return landed }
+  var line: string = string.copy("Stabilize: ")
+  string.append(line, string.from_int(target.last - target.first + 1))
+  string.append(line, " frames analyzed")
+  done(str.view(line), filter)
 }
 
 // ---------------------------------------------------------------------------

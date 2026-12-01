@@ -1,0 +1,224 @@
+// Stabilize filter: analysis stored in the project, plan and per-frame warp.
+//
+// The analysis is the AIR std.media.stabilize motion between consecutive frames of what the clip shows (source
+// frames of a media clip, child-sequence frames of a compound clip), measured on reduced frames and stored as the
+// filter's "motion" text parameter, so preview and export read the same data and plan the same corrections.
+// Controls: Strength (keyable, 0 = unchanged), Motion (0 Translation, 1 Rotation = similarity, 2 Perspective),
+// Smoothness (seconds of camera path smoothing) and Crop (the most each dimension may be zoomed away). The worker
+// resamples the picture through the planned warp (media: `WARP:` source token; compound: STABGROUP), with the
+// arithmetic of std.media.stabilize.warp_rgba_f32.
+//
+// A filter that was never analyzed keeps the earlier local translation correction (`STAB:` source token, Strength
+// default 0.5), so projects saved before analysis existed open and render exactly as they did.
+module genesis.stabilize
+
+import std.editor as editor
+import std.math as math
+import std.media.stabilize as stab
+import std.text as text
+
+pub type Header = struct { first: i64, count: u64, width: u32, height: u32 }
+
+pub fn mode_names() -> array<string> effects {alloc} { ["Translation", "Rotation", "Perspective"] }
+
+pub fn mode_name(value: f64) -> string effects {alloc} {
+  var names: array<string> = mode_names()
+  let index: u64 = cast.sat(math.max(0.0, value))
+  if index >= array.len(names) { return string.copy("Rotation") }
+  string.copy(str.view(array.borrow(names, index)))
+}
+
+fn mode_of(value: f64) -> option<stab.Mode> effects {} {
+  if value == 0.0 { return option.some(stab.Mode.Translation) }
+  if value == 1.0 { return option.some(stab.Mode.Similarity) }
+  if value == 2.0 { return option.some(stab.Mode.Perspective) }
+  option.none()
+}
+
+// "genesis-stabilize 1 FIRST WIDTH HEIGHT|" followed by std.media.stabilize.motions_text.
+pub fn header(value: str) -> option<Header> effects {alloc} {
+  var parts: array<string> = text.split(value, "|")
+  if array.len(parts) != 2 { return option.none() }
+  var head: array<string> = text.split(str.view(array.borrow(parts, 0)), " ")
+  if array.len(head) != 5 or str.view(array.borrow(head, 0)) != "genesis-stabilize" or
+     str.view(array.borrow(head, 1)) != "1" { return option.none() }
+  let first: i64 = match text.parse_i64(str.view(array.borrow(head, 2))) { some(v) => v, none => { return option.none() } }
+  let width: u64 = match text.parse_u64(str.view(array.borrow(head, 3))) { some(v) => v, none => { return option.none() } }
+  let height: u64 = match text.parse_u64(str.view(array.borrow(head, 4))) { some(v) => v, none => { return option.none() } }
+  let motions: str = str.view(array.borrow(parts, 1))
+  if not str.starts_with(motions, "stabilize-motion 1 ") or first < 0 or width == 0 or height == 0 or
+     width > 16384 or height > 16384 { return option.none() }
+  var count_text: array<string> = text.split(str.slice(motions, 19, str.len(motions)), ";")
+  let pairs: u64 = match text.parse_u64(str.view(array.borrow(count_text, 0))) { some(v) => v, none => { return option.none() } }
+  option.some(Header { first: first, count: pairs + 1, width: cast.wrap(width), height: cast.wrap(height) })
+}
+
+pub fn analyzed(doc: ref<editor.Document>, filter: u64) -> bool effects {alloc} {
+  let stored: string = editor.filter_text_param(doc, filter, "motion", "")
+  str.len(str.view(stored)) != 0
+}
+
+// Strength when the project stores none: full correction once analyzed, the earlier 0.5 before.
+pub fn strength_default(doc: ref<editor.Document>, filter: u64) -> f64 effects {alloc} {
+  if analyzed(doc, filter) { 1.0 } else { 0.5 }
+}
+
+// The analysis frame size: at most 480 wide, the picture's aspect, even dimensions.
+pub fn analysis_size(width: u32, height: u32) -> option<Header> effects {} {
+  if width == 0 or height == 0 { return option.none() }
+  var aw: u64 = cast.wrap(width)
+  if aw > 480 { aw = 480 }
+  aw = aw & ~1
+  let wide: u64 = cast.wrap(width)
+  let tall: u64 = cast.wrap(height)
+  var ah: u64 = aw * tall / wide
+  ah = ah & ~1
+  if aw < 64 or ah < 64 { return option.none() }
+  option.some(Header { first: 0, count: 0, width: cast.wrap(aw), height: cast.wrap(ah) })
+}
+
+// Incremental analysis: push the reduced RGBA8 frames first..last in order, then finish.
+pub type Analyzer = struct { width: u32, height: u32, frames: u64, analysis: stab.Analysis,
+  previous: option<stab.Prepared>, motions: array<stab.Motion> }
+
+pub fn analyzer(width: u32, height: u32) -> Analyzer effects {alloc} {
+  Analyzer { width: width, height: height, frames: 0, analysis: stab.analysis_defaults(), previous: option.none(),
+    motions: array.new() }
+}
+
+pub fn push(state: ref<Analyzer>, rgba: view<byte>) -> result<unit, string> effects {alloc} {
+  var luma: stab.Plane = match stab.luma_rgba8(rgba, cast.wrap(state.width), cast.wrap(state.height), 1) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_DECODE] An analysis frame has the wrong size") },
+  }
+  let settings: stab.Analysis = struct.get(state, field=analysis)
+  var current: stab.Prepared = stab.prepare(luma, settings)
+  let earlier: option<stab.Prepared> = struct.replace(state, option.none(), field=previous)
+  match earlier {
+    none => {},
+    some(prev) => {
+      var before: stab.Prepared = prev
+      let motion: stab.Motion = stab.estimate(before, current, stab.Mode.Perspective, settings, state.frames)
+      array.push(struct.borrow(state, field=motions), motion)
+    },
+  }
+  let _ = struct.replace(state, option.some(current), field=previous)
+  state.frames = state.frames + 1
+  result.ok(())
+}
+
+pub fn finish(state: ref<Analyzer>, first: i64) -> result<string, string> effects {alloc} {
+  if state.frames < 2 { return result.err("[GA_STABILIZE_RANGE] The clip needs at least two frames") }
+  var stored: string = string.copy("genesis-stabilize 1 ")
+  string.append(stored, string.from_int(first))
+  string.append(stored, " ")
+  string.append(stored, string.from_int(state.width))
+  string.append(stored, " ")
+  string.append(stored, string.from_int(state.height))
+  string.append(stored, "|")
+  string.append(stored, str.view(stab.motions_text(struct.borrow(state, field=motions))))
+  result.ok(stored)
+}
+
+pub type Controls = struct { mode: f64, smoothness: f64, crop: f64 }
+
+pub fn controls(doc: ref<editor.Document>, filter: u64) -> Controls effects {alloc} {
+  Controls { mode: editor.filter_param(doc, filter, "mode", 1.0),
+    smoothness: editor.filter_param(doc, filter, "smoothness", 1.0),
+    crop: editor.filter_param(doc, filter, "crop", 0.1) }
+}
+
+pub fn controls_valid(c: ref<Controls>) -> bool effects {} {
+  option.is_some(mode_of(c.mode)) and math.is_finite(c.smoothness) and c.smoothness >= 0.0 and c.smoothness <= 10.0 and
+    math.is_finite(c.crop) and c.crop >= 0.0 and c.crop <= 0.45
+}
+
+// The per-frame warp (output -> source, normalized picture coordinates) for `frame`: a source frame of a media
+// clip, a child-sequence frame of a compound clip. `fps` is that frame rate (Smoothness is in seconds).
+pub fn matrix(doc: ref<editor.Document>, filter: u64, frame: i64, fps: f64, strength: f64)
+  -> result<stab.Matrix, string> effects {alloc} {
+  var c: Controls = controls(doc, filter)
+  if not controls_valid(c) { return result.err("[GA_STABILIZE_CONTROL] A stabilize control is out of range") }
+  if not math.is_finite(strength) or strength < 0.0 or strength > 1.0 {
+    return result.err("[GA_STABILIZE_CONTROL] Stabilize strength must be between 0 and 1")
+  }
+  let stored: string = editor.filter_text_param(doc, filter, "motion", "")
+  if str.len(str.view(stored)) == 0 {
+    return result.err("[GA_STABILIZE_ANALYSIS] Analyze the stabilized clip first")
+  }
+  let head: Header = match header(str.view(stored)) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again") },
+  }
+  let last: i64 = head.first + cast.wrap(head.count) - 1
+  if frame < head.first or frame > last {
+    return result.err("[GA_STABILIZE_ANALYSIS] The clip shows frames outside its analysis; analyze again")
+  }
+  if strength == 0.0 { return result.ok(stab.identity()) }
+  var parts: array<string> = text.split(str.view(stored), "|")
+  var motions: array<stab.Motion> = match stab.parse_motions(str.view(array.borrow(parts, 1))) {
+    some(v) => v, none => { return result.err("[GA_STABILIZE_ANALYSIS] The stored analysis is damaged; analyze again") },
+  }
+  let mode: stab.Mode = match mode_of(c.mode) { some(v) => v, none => stab.Mode.Similarity }
+  let rate: f64 = if fps > 0.0 and math.is_finite(fps) { fps } else { 30.0 }
+  var settings: stab.Settings = stab.Settings { mode: mode, smoothness: c.smoothness * rate, crop: c.crop,
+    strength: 1.0, border: stab.Border.Inside }
+  let aspect: f64 = cast.float(head.width) / cast.float(head.height)
+  var plan: stab.Plan = stab.plan(motions, head.count, aspect, settings)
+  let index: u64 = cast.wrap(frame - head.first)
+  result.ok(stab.warp_at(plan, index, strength))
+}
+
+// "m00,m01,m02,m10,m11,m12,m20,m21,m22" with round-trip decimals (WARP token and STABGROUP field).
+pub fn matrix_text(m: stab.Matrix) -> string effects {alloc} {
+  var out: string = string.from_float(m.m00)
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m01)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m02)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m10)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m11)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m12)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m20)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m21)))
+  string.append(out, ",")
+  string.append(out, str.view(string.from_float(m.m22)))
+  out
+}
+
+// The source token of a media clip's frame. Analyzed: the plain source for an identity warp, otherwise
+// WARP:<matrix>:<source>. Never analyzed: the earlier local translation token STAB:<strength>:<source>.
+pub fn token(doc: ref<editor.Document>, filter: u64, source_frame: i64, fps: f64, strength: f64, source: str)
+  -> result<string, string> effects {alloc} {
+  if not analyzed(doc, filter) {
+    var wrapped: string = text.concat("STAB:", str.view(string.from_float(strength)))
+    string.append(wrapped, ":")
+    string.append(wrapped, source)
+    return result.ok(wrapped)
+  }
+  let w: stab.Matrix = try matrix(doc, filter, source_frame, fps, strength)
+  if stab.is_identity(w) { return result.ok(string.copy(source)) }
+  var out: string = string.copy("WARP:")
+  string.append(out, str.view(matrix_text(w)))
+  string.append(out, ":")
+  string.append(out, source)
+  result.ok(out)
+}
+
+// Inspector status of a stabilize filter. A clip trimmed past its analysis is refused by the planner with
+// GA_STABILIZE_ANALYSIS; Analyze measures the current range again.
+pub fn status(doc: ref<editor.Document>, filter: u64) -> string effects {alloc} {
+  let stored: string = editor.filter_text_param(doc, filter, "motion", "")
+  if str.len(str.view(stored)) == 0 { return string.copy("Not analyzed") }
+  match header(str.view(stored)) {
+    none => string.copy("Analyze again"),
+    some(h) => {
+      var line: string = string.from_int(h.count)
+      string.append(line, " frames")
+      line
+    },
+  }
+}

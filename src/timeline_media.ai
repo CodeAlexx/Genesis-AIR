@@ -23,6 +23,7 @@ import "filter_keys.ai" as filter_keys
 import "track_keys.ai" as track_keys
 import "picture_memory.ai" as picture_memory
 import "audio_endpoint.ai" as endpoint
+import "stabilize.ai" as stabilize
 
 type SourceInfo = struct {path: string, frames: i64, fps: f64, audio: bool, online: bool}
 
@@ -114,10 +115,12 @@ fn source_path(doc: ref<editor.Document>, clip: editor.Clip) -> option<string> e
 
 // Stabilization acts on decoded source frames before clip-local color/spatial
 // effects and compositing. The worker keeps the real media path inside this
-// source token, so audio always reads the original source.
+// source token (WARP:<warp>:<path>, planned by genesis.stabilize from the
+// analysis stored in the project), so audio always reads the original source.
 fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
                 source: string) -> result<string, string> effects {alloc} {
   var amount: f64 = 0.0
+  var chosen: u64 = 0
   var index: u32 = 0
   loop {
     match editor.filter_at(doc, clip.id, index) {
@@ -125,7 +128,9 @@ fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
       some(filter) => {
         if editor.filter_enabled(doc, filter) and
            str.eq(str.view(editor.filter_kind(doc, filter)), "stabilize") {
-          amount = filter_value(doc, clip, filter, "stabilize", frame, "strength", 0.5)
+          amount = filter_value(doc, clip, filter, "stabilize", frame, "strength",
+            stabilize.strength_default(doc, filter))
+          chosen = filter
           if not math.is_finite(amount) or amount < 0.0 or amount > 1.0 {
             return result.err("stabilize strength must be between 0 and 1")
           }
@@ -135,10 +140,11 @@ fn picture_path(doc: ref<editor.Document>, clip: editor.Clip, frame: i64,
     index = index + 1
   }
   if amount == 0.0 { return result.ok(string.copy(str.view(source))) }
-  var wrapped: string = text.concat("STAB:", str.view(string.from_float(amount)))
-  string.append(wrapped, ":")
-  string.append(wrapped, str.view(source))
-  result.ok(wrapped)
+  let fps: f64 = match editor.source_slot(doc, clip.source) {
+    none => 30.0,
+    some(slot) => struct.get(array.borrow(struct.borrow(doc, field=sources), slot), field=fps),
+  }
+  stabilize.token(doc, chosen, source_frame(doc, clip, frame), fps, amount, str.view(source))
 }
 
 // The clip's Rate property and enabled Speed filters describe the same retime.
@@ -241,8 +247,10 @@ fn apply_filter(doc: ref<editor.Document>, clip: editor.Clip, values: ref<array<
   if str.eq(str.view(kind), "speed") or str.eq(str.view(kind), "opacity") {
     return true
   } else if str.eq(str.view(kind), "stabilize") {
-    let amount: f64 = filter_value(doc, clip, filter, "stabilize", frame, "strength", 0.5)
-    return math.is_finite(amount) and amount >= 0.0 and amount <= 1.0
+    let amount: f64 = filter_value(doc, clip, filter, "stabilize", frame, "strength",
+      stabilize.strength_default(doc, filter))
+    var controls: stabilize.Controls = stabilize.controls(doc, filter)
+    return math.is_finite(amount) and amount >= 0.0 and amount <= 1.0 and stabilize.controls_valid(controls)
   } else if str.eq(str.view(kind), "blend") and overlay {
     let selected: f64 = filter_value(doc, clip, filter, str.view(kind), frame, "mode", 0.0)
     let mode: i64 = cast.sat(selected)
@@ -2423,6 +2431,39 @@ pub fn frame_plan(doc:ref<editor.Document>,frame:i64,kind:str,out:str,
   cleanup_plan(scratch_prefix)
   var build:PictureBuild=PictureBuild {groups:0}
   var raster:PictureRaster=match picture_sequence_plan(doc,doc.active,frame,
+      cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts)) {
+    err(problem)=>{cleanup_plan(scratch_prefix)
+      return result.err(problem)},ok(value)=>value,
+  }
+  var lines:array<string> = struct.replace(raster,array.new(),field=lines)
+  array.push(lines,picture_canvas(cache.width,cache.height,0))
+  var values:array<string> = neutral()
+  let source:string=picture_token("OPAQUE",raster.width,raster.height,str.view(raster.path))
+  put(values,0,str.view(provider.wire_path(str.view(source))))
+  array.push(lines,wire_line(values,kind,out))
+  if not picture_lines_valid(lines) {
+    cleanup_plan(scratch_prefix)
+    return result.err("[GA_VIDEO_NESTED_CAPACITY] Compound picture wire budget exceeded")
+  }
+  result.ok(lines)
+}
+
+// One completed child-sequence picture (the compound group picture of `sequence` at its frame `frame`, at the
+// cache canvas size) presented through `kind` (PREVIEW at the analysis size) to `out`. Stabilize analysis of a
+// compound clip reads these frames; the group raster is the same one compound rendering produces.
+pub fn group_picture_plan(doc:ref<editor.Document>,sequence:u64,frame:i64,kind:str,out:str,
+    scratch_prefix:str,cache:ref<RenderCache>)
+    -> result<array<string>,string> effects {alloc,fs.meta,fs.read,fs.write} {
+  if str.len(scratch_prefix) == 0 or str.len(scratch_prefix) > 4096 or frame < 0 or
+     (kind != "PREVIEW" and kind != "FLOAT") {
+    return result.err("[GA_VIDEO_NESTED_PROTOCOL] Invalid compound picture request")
+  }
+  var budget:PictureBudget=PictureBudget {nodes:0,passes:0,pixels:0,bytes:0}
+  var ancestors:array<u64> = array.new()
+  try picture_preflight(doc,sequence,ancestors,budget,str.len(scratch_prefix),frame,true)
+  cleanup_plan(scratch_prefix)
+  var build:PictureBuild=PictureBuild {groups:0}
+  var raster:PictureRaster=match picture_sequence_plan(doc,sequence,frame,
       cache.width,cache.height,scratch_prefix,build,struct.borrow(cache,field=fonts)) {
     err(problem)=>{cleanup_plan(scratch_prefix)
       return result.err(problem)},ok(value)=>value,

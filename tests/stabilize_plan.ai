@@ -1,0 +1,139 @@
+// Stabilize planning without a worker: legacy token for never-analyzed filters (projects saved before analysis),
+// the WARP token from a stored analysis, strength/identity/out-of-range/damaged/invalid-control behaviour, and the
+// compound-clip matrix contract (genesis.stabilize.matrix / matrix_text) that STABGROUP carries.
+module genesis.tests.stabilize_plan
+import std.editor as editor
+import std.files as files
+import std.media.stabilize as stab
+import std.path as path
+import std.testing as test
+import std.text as text
+import "../src/timeline_media.ai" as media
+import "../src/stabilize.ai" as stabilize
+
+fn fixture() -> editor.Document effects {alloc} {
+  var doc: editor.Document = editor.document(30.0, 64, 36)
+  let source: u64 = editor.add_source(doc, "shake.mkv", "fixture", 60, 30.0)
+  let _ = editor.describe_source(doc, source, 64, 36, true, false, 48000, 2)
+  let track: u64 = editor.add_track(doc, doc.active, editor.track_video(), "V1")
+  let _ = editor.place(doc, track, source, 0, 40, 0)
+  doc
+}
+
+fn clip_id(doc: ref<editor.Document>) -> u64 effects {} { struct.get(array.borrow(struct.borrow(doc, field=clips), 0), field=id) }
+
+fn plan_text(doc: ref<editor.Document>, frame: i64, root: str) -> result<string, string> effects {alloc, fs.meta, fs.read, fs.write} {
+  var fonts: array<string> = array.new()
+  var cache: media.RenderCache = media.render_cache(fonts)
+  struct.set(cache, 64, field=width)
+  struct.set(cache, 36, field=height)
+  let lines: array<string> = try media.frame_plan(doc, frame, "PREVIEW", "out.rgba", path.join(root, "plan"), cache)
+  result.ok(text.join(lines, "\n"))
+}
+
+// Jitter of +-0.02 normalized units on alternate frames: frame t is offset (-1)^t * 0.02 horizontally.
+fn jitter_analysis(pairs: u64, first: i64) -> string effects {alloc} {
+  var motions: array<stab.Motion> = array.new()
+  var t: u64 = 0
+  loop {
+    if t >= pairs { break }
+    let step: f64 = if t % 2 == 0 { -0.04 } else { 0.04 }
+    array.push(motions, stab.Motion { matrix: stab.translation(step, 0.0), valid: true, model: stab.Mode.Perspective,
+      tracked: 100, inliers: 100, error: 0.0 })
+    t = t + 1
+  }
+  var stored: string = text.concat("genesis-stabilize 1 ", string.from_int(first))
+  string.append(stored, " 640 360|")
+  string.append(stored, str.view(stab.motions_text(motions)))
+  stored
+}
+
+fn identity_analysis(pairs: u64) -> string effects {alloc} {
+  var motions: array<stab.Motion> = array.new()
+  var t: u64 = 0
+  loop {
+    if t >= pairs { break }
+    array.push(motions, stab.Motion { matrix: stab.identity(), valid: true, model: stab.Mode.Perspective,
+      tracked: 100, inliers: 100, error: 0.0 })
+    t = t + 1
+  }
+  text.concat("genesis-stabilize 1 0 640 360|", str.view(stab.motions_text(motions)))
+}
+
+fn warp_of(plan: str) -> string effects {alloc} {
+  var parts: array<string> = text.split(plan, "WARP:")
+  if array.len(parts) < 2 { return string.new() }
+  var rest: array<string> = text.split(str.view(array.borrow(parts, 1)), ":")
+  string.copy(str.view(array.borrow(rest, 0)))
+}
+
+pub fn main(args: view<str>) -> i32 effects {alloc, env, fs.meta, fs.read, fs.write, io.write, process, time} {
+  if view.len(args) != 2 { return 2 }
+  let root: str = view.get(args, 1)
+  let _ = files.mkdirs(root)
+  var suite: test.Suite = test.suite("Stabilize planning", true)
+  var doc: editor.Document = fixture()
+  let filter: u64 = option.unwrap(editor.add_filter(doc, clip_id(doc), "stabilize"))
+
+  let _ = test.start(suite, "A never-analyzed filter keeps the earlier local translation token")
+  let legacy: string = match plan_text(doc, 5, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, text.contains(str.view(legacy), "STAB:0.5:shake.mkv"), "Strength default 0.5 and STAB token as before")
+  let _ = test.check(suite, not text.contains(str.view(legacy), "WARP:"), "No planned warp without analysis")
+  let _ = test.check(suite, stabilize.strength_default(doc, filter) == 0.5, "Unanalyzed Strength default stays 0.5")
+  let _ = test.eq_str(suite, str.view(stabilize.status(doc, filter)), "Not analyzed", "Inspector status")
+
+  let _ = test.start(suite, "A stored analysis plans a WARP token")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(59, 0)))
+  let _ = test.check(suite, stabilize.strength_default(doc, filter) == 1.0, "Analyzed Strength default is 1")
+  let _ = test.eq_str(suite, str.view(stabilize.status(doc, filter)), "60 frames", "Inspector status counts frames")
+  let odd: string = match plan_text(doc, 5, root) { ok(v) => v, err(problem) => problem }
+  let even: string = match plan_text(doc, 6, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, text.contains(str.view(odd), "WARP:") and not text.contains(str.view(odd), "STAB:"), "Analyzed plan uses WARP")
+  let odd_warp: string = warp_of(str.view(odd))
+  let even_warp: string = warp_of(str.view(even))
+  let expected: stab.Matrix = match stabilize.matrix(doc, filter, 5, 30.0, 1.0) { ok(v) => v, err(_) => stab.identity() }
+  let _ = test.eq_str(suite, str.view(odd_warp), str.view(stabilize.matrix_text(expected)), "Token carries matrix() exactly")
+  let _ = test.check(suite, not stab.is_identity(expected), "A shaken frame gets a correction")
+  // Odd frames sit at +0.02 after the jitter's first step, even frames at 0: the corrections pull them apart in
+  // opposite directions (warp x offset negative where the content moved left).
+  let at_odd: stab.Matrix = match stabilize.matrix(doc, filter, 5, 30.0, 1.0) { ok(v) => v, err(_) => stab.identity() }
+  let at_even: stab.Matrix = match stabilize.matrix(doc, filter, 6, 30.0, 1.0) { ok(v) => v, err(_) => stab.identity() }
+  let _ = test.check(suite, at_odd.m02 < 0.0 and at_even.m02 > 0.0, "Alternating jitter gets alternating corrections")
+  let _ = test.check(suite, str.view(odd_warp) != str.view(even_warp), "Each frame has its own warp")
+
+  let _ = test.start(suite, "Strength 0 and identity motion leave the source token plain")
+  let _ = editor.set_filter_param(doc, filter, "strength", 0.0)
+  let zero: string = match plan_text(doc, 5, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, not text.contains(str.view(zero), "WARP:") and not text.contains(str.view(zero), "STAB:") and
+    text.contains(str.view(zero), "shake.mkv"), "Strength 0 reads the source unchanged")
+  let _ = editor.set_filter_param(doc, filter, "strength", 1.0)
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(identity_analysis(59)))
+  let still: string = match plan_text(doc, 5, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, not text.contains(str.view(still), "WARP:") and text.contains(str.view(still), "shake.mkv"),
+    "A still camera is not resampled")
+
+  let _ = test.start(suite, "Refusals")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(9, 0)))
+  let outside: string = match plan_text(doc, 20, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, text.contains(str.view(outside), "GA_STABILIZE_ANALYSIS"), "Frames outside the analysis are refused")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", "genesis-stabilize 1 0 640 360|stabilize-motion 1 2;1 x")
+  let damaged: string = match plan_text(doc, 1, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, text.contains(str.view(damaged), "GA_STABILIZE_ANALYSIS"), "Damaged analysis is refused")
+  let _ = editor.set_filter_text_param(doc, filter, "motion", str.view(jitter_analysis(59, 0)))
+  let _ = editor.set_filter_param(doc, filter, "mode", 3.0)
+  let invalid: string = match plan_text(doc, 5, root) { ok(v) => v, err(problem) => problem }
+  let _ = test.check(suite, not text.contains(str.view(invalid), "WARP:") and not text.contains(str.view(invalid), "PREVIEW"),
+    "An out-of-range Motion value is refused")
+  let _ = editor.set_filter_param(doc, filter, "mode", 2.0)
+
+  let _ = test.start(suite, "Compound matrix contract")
+  let m: stab.Matrix = match stabilize.matrix(doc, filter, 7, 24.0, 0.5) { ok(v) => v, err(_) => stab.identity() }
+  let half: stab.Matrix = match stabilize.matrix(doc, filter, 7, 24.0, 1.0) { ok(v) => v, err(_) => stab.identity() }
+  let _ = test.check(suite, not stab.is_identity(m) and stabilize.matrix_text(m) != stabilize.matrix_text(half), "Strength scales the matrix")
+  let zero_matrix: stab.Matrix = match stabilize.matrix(doc, filter, 7, 24.0, 0.0) { ok(v) => v, err(_) => stab.scale(2.0) }
+  let _ = test.check(suite, stab.is_identity(zero_matrix), "Strength 0 is the identity")
+  let mtext: string = stabilize.matrix_text(m)
+  var fields: array<string> = text.split(str.view(mtext), ",")
+  let _ = test.eq_i64(suite, cast.wrap(array.len(fields)), 9, "Nine comma-separated values")
+  test.conclude(suite, path.join(root, "stabilize-plan-tests.json"), 20)
+}

@@ -1579,8 +1579,15 @@ scope](docs/FFMPEG_GPU_PREVIEW.md#native-window-recovery-on-2026-10-10).
 - Text uses per-scalar TrueType glyphs. Complex shaping and right-to-left layout need more
   work. Captions use a fixed lower-third position. Uncovered glyphs are refused with their
   Unicode code point.
-- Stabilize estimates translation within 24 output pixels. Rotation, perspective and long
-  camera-path smoothing are not implemented.
+- Stabilize measures the clip with **Analyze** (AIR `std.media.stabilize`: tracked corners and
+  a robust translation, rotation/zoom or perspective fit between frames) and stores that
+  analysis in the project. **Motion** picks Translation, Rotation or Perspective, **Smoothness**
+  is the camera-path smoothing in seconds and **Crop** the most of each side the automatic zoom
+  may remove; Strength keys as before. Preview and export plan the same per-frame warp from the
+  stored analysis. A filter that was never analyzed keeps the earlier local translation
+  correction, so older projects render as before. Trimming a clip past its analysis is refused
+  with `GA_STABILIZE_ANALYSIS` until it is analyzed again. Analysis runs in the window loop and
+  blocks the editor while it measures (about 60 ms per frame; analysis frames are at most 480 pixels wide).
 - Worker exchanges have bounded deadlines and preview runs outside the window thread.
   Reload or Relink is needed after replacing source media or a LUT file in place.
 - Export cancellation takes effect between frames; a slow frame finishes first. Output

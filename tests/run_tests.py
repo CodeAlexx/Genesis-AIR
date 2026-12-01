@@ -507,6 +507,13 @@ def main():
         report = json.loads((Path(temporary) / "filter-transactions-tests.json").read_text())["payload"]
         assert report["status"] == "pass", report
         print(f"  filter transactions: {report['checks']} actual command/history checks")
+    with TemporaryDirectory(prefix="genesis-stabilize-plan-") as temporary:
+        env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
+        done = run([airc, "run", HERE / "stabilize_plan.ai", "--mode", "release", "--", temporary], env)
+        assert done.returncode == 0, done.stdout + done.stderr
+        report = json.loads((Path(temporary) / "stabilize-plan-tests.json").read_text())["payload"]
+        assert report["status"] == "pass", report
+        print(f"  stabilize planning: {report['checks']} legacy/WARP/refusal/compound-matrix checks")
     with TemporaryDirectory(prefix="genesis-waveform-visual-") as temporary:
         env = dict(os.environ, AIR_STDLIB=str(stdlib), XDG_CACHE_HOME=str(Path(temporary) / "cache"))
         done = run([airc, "run", HERE / "waveform_visual.ai", "--mode", "release",

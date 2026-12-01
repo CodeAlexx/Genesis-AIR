@@ -188,8 +188,10 @@ Preserved distinctions:
    overlay-only edits. Verify every exposed parameter/order/curve interactively.
    Normalize remains body-capped and supported tails have a five-second total budget.
 4. **Titles/stabilization:** complex-script shaping, right-to-left layout,
-   richer typography; stabilization currently covers local translation within
-   24 output pixels, not rotation/perspective/path smoothing.
+   richer typography. Stabilization (lane F, 2026-11-30): analyzed translation,
+   rotation/zoom and perspective with Gaussian camera-path smoothing, crop budget and
+   automatic zoom (AIR std.media.stabilize, analysis stored in the project, worker WARP
+   token); still open: Windows native checks, non-blocking analysis.
 5. **Finishing/release validation:** physical A/V alignment, reference-monitor
    HDR/scene-linear processing, and clean-machine setup against the shared MM-AIR
    runtime. Native Linux UI parity remains separate from passing shared models.

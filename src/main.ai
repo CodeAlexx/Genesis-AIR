@@ -1154,6 +1154,13 @@ fn run_window(state: ref<app.App>, title: str) -> i32 effects {alloc, env, ffi, 
       timing_flush_pending=false
       dirty=true
     }
+    if state.stabilize_requested != 0 {
+      let stabilize_target: u64 = state.stabilize_requested
+      struct.set(state, 0, field=stabilize_requested)
+      var analyzed: commands.Result = commands.analyze_stabilize(state, stabilize_target)
+      app.set_status(state, str.view(commands.message(analyzed)))
+      dirty = true
+    }
     if timing_flush_pending and timing_publish_ready {
       timing_flush_pending=false
       if window_measure.enabled {
@@ -2055,6 +2062,39 @@ pub fn main(args: view<str>) -> i32 effects {alloc, env, ffi, fs.meta, fs.read, 
       err(problem) => { say(str.view(problem))
         return 1 },
     }
+  }
+
+  // Analyze every enabled stabilize filter of a project (the Analyze button for each) and save the
+  // result as OUT.air; the source project is left unchanged.
+  if str.eq(verb, "stabilize") {
+    if view.len(args) < 4 { say("stabilize needs an output project and a project")
+      return 2 }
+    var opened: commands.Result = commands.open_project(state, view.get(args, 3))
+    if not opened.ok { say(str.view(commands.message(opened)))
+      return 1 }
+    var targets: array<u64> = array.new()
+    var walk: u64 = 0
+    loop {
+      if walk >= array.len(struct.borrow(struct.borrow(state, field=document), field=filters)) { break }
+      let entry: ref<editor.Filter> = array.borrow(struct.borrow(struct.borrow(state, field=document), field=filters), walk)
+      if str.eq(str.view(struct.borrow(entry, field=kind)), "stabilize") and entry.enabled { array.push(targets, entry.id) }
+      walk = walk + 1
+    }
+    if array.len(targets) == 0 { say("the project has no stabilize filter")
+      return 1 }
+    walk = 0
+    loop {
+      if walk >= array.len(targets) { break }
+      var analyzed: commands.Result = commands.analyze_stabilize(state, array.get(targets, walk))
+      say(str.view(commands.message(analyzed)))
+      if not analyzed.ok { return 1 }
+      walk = walk + 1
+    }
+    var saved: commands.Result = commands.save_project(state, view.get(args, 2))
+    if not saved.ok { say(str.view(commands.message(saved)))
+      return 1 }
+    say("project saved")
+    return 0
   }
 
   if str.eq(verb, "preview") {
