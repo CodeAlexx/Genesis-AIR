@@ -44,7 +44,8 @@ int main(void){
  CHECK(window_proc(NULL,WM_KEYDOWN,'V',0)==0);
  CHECK(next(&window,9u,'v',2u));
  const uint32_t expected[]={'E','D','I','T',' ',0x65e5,0x672c,0x1f600};
- for(unsigned n=0;n<sizeof(expected)/sizeof(expected[0]);n++)CHECK(next(&window,10u,expected[n],0));
+ /* AIR a048efaed: pasted scalars carry modifier bit4 (16) so apps that paste themselves can drop the host copy. */
+ for(unsigned n=0;n<sizeof(expected)/sizeof(expected[0]);n++)CHECK(next(&window,10u,expected[n],16u));
  CHECK(window.event_count==0);CHECK(opens==1&&closes==1&&locks==1&&unlocks==1);
  CHECK(title[7]==0xd83d&&title[8]==0xde00); /* borrowed clipboard stays intact */
  /* More than the initial128 events: no loss, exact ordering, no synthetic key. */
@@ -53,16 +54,16 @@ int main(void){
  setup(long_text,1001);push_event(&window,9u,'a',2u);
  CHECK(window_proc(NULL,WM_PASTE,0,0)==0);push_event(&window,9u,65293u,0);
  CHECK(window.event_count==1002&&window.event_capacity>=1002);CHECK(next(&window,9u,'a',2u));
- for(unsigned n=0;n<1000;n++)CHECK(next(&window,10u,'a'+n%26,0));
+ for(unsigned n=0;n<1000;n++)CHECK(next(&window,10u,'a'+n%26,16u));
  CHECK(next(&window,9u,65293u,0));CHECK(window.event_count==0);free(long_text);
  const WCHAR tiny[]={L'Z',0};setup(tiny,2);key_flags=1;
- CHECK(window_proc(NULL,WM_KEYDOWN,VK_INSERT,0)==0);CHECK(next(&window,9u,65379u,1u));CHECK(next(&window,10u,'Z',0));
+ CHECK(window_proc(NULL,WM_KEYDOWN,VK_INSERT,0)==0);CHECK(next(&window,9u,65379u,1u));CHECK(next(&window,10u,'Z',16u));
  key_flags=0;unsigned before=opens;window_proc(NULL,WM_KEYDOWN,'V',0);CHECK(next(&window,9u,'v',0));CHECK(opens==before);
  key_flags=6;window_proc(NULL,WM_KEYDOWN,'V',0);CHECK(next(&window,9u,'v',6));CHECK(opens==before);
  const WCHAR malformed[]={0xd800,L'Z',0xdc00,0};setup(malformed,4);
- window_proc(NULL,WM_PASTE,0,0);CHECK(next(&window,10u,0xfffd,0));CHECK(next(&window,10u,'Z',0));CHECK(next(&window,10u,0xfffd,0));
+ window_proc(NULL,WM_PASTE,0,0);CHECK(next(&window,10u,0xfffd,16u));CHECK(next(&window,10u,'Z',16u));CHECK(next(&window,10u,0xfffd,16u));
  window.pending_surrogate=0xd800;window.pending_text_modifiers=4;setup(tiny,2);
- window_proc(NULL,WM_PASTE,0,0);CHECK(next(&window,10u,0xfffd,4));CHECK(next(&window,10u,'Z',0));CHECK(window.pending_surrogate==0);
+ window_proc(NULL,WM_PASTE,0,0);CHECK(next(&window,10u,0xfffd,4));CHECK(next(&window,10u,'Z',16u));CHECK(window.pending_surrogate==0);
  key_flags=0;window_proc(NULL,WM_CHAR,0xd83d,0);CHECK(window.event_count==0);window_proc(NULL,WM_CHAR,0xde00,0);CHECK(next(&window,10u,0x1f600,0));
  /* Failed transfer publishes no partial text and balances borrowed ownership. */
  setup(tiny,2);available=0;before=closes;window_proc(NULL,WM_PASTE,0,0);CHECK(closes==before&&window.event_count==0);
@@ -74,7 +75,7 @@ int main(void){
  WCHAR *oversized=malloc((AIR_WIN_CLIPBOARD_UNITS_LIMIT+2)*sizeof(WCHAR));CHECK(oversized);
  for(unsigned n=0;n<=AIR_WIN_CLIPBOARD_UNITS_LIMIT;n++)oversized[n]='X';oversized[AIR_WIN_CLIPBOARD_UNITS_LIMIT+1]=0;
  setup(oversized,AIR_WIN_CLIPBOARD_UNITS_LIMIT+2);window_proc(NULL,WM_PASTE,0,0);CHECK(window.event_count==0);free(oversized);
- setup(tiny,2);clipboard_bytes=SIZE_MAX-1;window_proc(NULL,WM_PASTE,0,0);CHECK(next(&window,10u,'Z',0));CHECK(window.event_count==0);
+ setup(tiny,2);clipboard_bytes=SIZE_MAX-1;window_proc(NULL,WM_PASTE,0,0);CHECK(next(&window,10u,'Z',16u));CHECK(window.event_count==0);
  air_free(window.events);
  printf("Windows canvas clipboard: %u checks; Ctrl+V/Shift+Insert/WM_PASTE, Unicode/invalid surrogate, ordered1000-scalar queue, bounded failure and balanced ownership passed; no user clipboard or window access\n",checks);
  return 0;

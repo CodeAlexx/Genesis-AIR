@@ -25,6 +25,9 @@ static cl_int CL_API_CALL controlled_release_program(cl_program p){cl_int e=clRe
 #error Define GENESIS_COMPOSITOR_SOURCE to the pinned overlay fpx_gpu.c under test
 #endif
 #include GENESIS_COMPOSITOR_SOURCE
+/* The compositor asks the decoder for its working space (worker patch 5f0a760); these harnesses build
+ fpx_gpu.c alone, so the working space is SDR, as before that patch. */
+int fpx_working_hdr(void) { return 0; }
 
 #define CHECK(x) do{checks++;if(!(x)){fprintf(stderr,"failed line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 static float input[64*64*4],out[100*100*4];

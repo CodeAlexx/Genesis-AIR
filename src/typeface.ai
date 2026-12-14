@@ -31,6 +31,8 @@ pub fn defaults() -> array<string> effects {alloc} {
   array.push(out, string.copy("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"))
   // Complex scripts: Windows' Indic UI face and Noto's script faces on Linux.
   array.push(out, string.copy("C:/Windows/Fonts/Nirmala.ttf"))
+  // Windows 11 ships the Indic UI face as a collection.
+  array.push(out, string.copy("C:/Windows/Fonts/Nirmala.ttc"))
   array.push(out, string.copy("C:/Windows/Fonts/seguiemj.ttf"))
   var noto: array<string> = ["Arabic", "Hebrew", "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil",
     "Telugu", "Kannada", "Malayalam", "Thai", "Armenian", "Georgian", "Ethiopic"]
