@@ -1889,3 +1889,6 @@ representable, as IEEE division does. Linux NVIDIA: transition_controls_media 33
 396 cases, spatial_transitions 34/34 pixel cases. Patch tree 3142db164997ade117a3ced716d486cefc005e3b.
 Not changed: (int)(v + 0.5) truncates toward zero, so positions in (-1, -0.5] still sample row/column 0 in both
 the kernel and the oracle.
+The lower-track zoom kernel k_zoom (overlap-zoom goes through it) now uses fpx_div as well; the Intel box found
+it still dividing with '/'. No other nearest-sample pick divides (the transform effect's rotate/scale samples
+continuously). Patch tree 7f98fda68d3f2242d7513c233e6391eb06ecf15c; Linux: transition_controls_media 33/33, upper_transition_protocol passes.

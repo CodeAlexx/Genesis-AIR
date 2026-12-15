@@ -2414,7 +2414,7 @@ index 805883d..666ec81 100644
              int r = fpx__send_audio_frame(e);
              if (r < 0) ret = r;
 diff --git a/gcompose/csrc/fpx_gpu.c b/gcompose/csrc/fpx_gpu.c
-index 0705636..d2a5412 100644
+index 0705636..e645ac1 100644
 --- a/gcompose/csrc/fpx_gpu.c
 +++ b/gcompose/csrc/fpx_gpu.c
 @@ -24,10 +24,17 @@
@@ -2710,10 +2710,11 @@ index 0705636..d2a5412 100644
 +"__kernel void k_zoom(__global const float* base,__global const float* over,__global float* dst,float t,int compound){\n"
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float cx=(float)VW*0.5f, cy=(float)VH*0.5f, scale=0.25f+0.75f*t;\n"
- "  int sx=(int)(cx+((float)x-cx)/scale+0.5f), sy=(int)(cy+((float)y-cy)/scale+0.5f);\n"
+-"  int sx=(int)(cx+((float)x-cx)/scale+0.5f), sy=(int)(cy+((float)y-cy)/scale+0.5f);\n"
 -"  if(sx>=0&&sx<VW&&sy>=0&&sy<VH){ int si=IDX(sx,sy); dst[i+0]=over[si+0]; dst[i+1]=over[si+1]; dst[i+2]=over[si+2]; }\n"
 -"  else { dst[i+0]=base[i+0]; dst[i+1]=base[i+1]; dst[i+2]=base[i+2]; }\n"
 -"  dst[i+3]=base[i+3];\n"
++"  int sx=(int)(cx+fpx_div((float)x-cx,scale)+0.5f), sy=(int)(cy+fpx_div((float)y-cy,scale)+0.5f);\n"
 +"  if(sx>=0&&sx<VW&&sy>=0&&sy<VH){ int si=IDX(sx,sy); dst[i+0]=over[si+0]; dst[i+1]=over[si+1]; dst[i+2]=over[si+2]; dst[i+3]=compound?over[si+3]:base[i+3]; }\n"
 +"  else { dst[i+0]=base[i+0]; dst[i+1]=base[i+1]; dst[i+2]=base[i+2]; dst[i+3]=base[i+3]; }\n"
 +"  if(!compound)dst[i+3]=base[i+3];\n"
