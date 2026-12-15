@@ -93,7 +93,10 @@ def tree(worker, cache, source, frames):
     worker.command(f"NESTENV bus 8 {wire(output)}")
     values = array("f", output.read_bytes())
     assert values == array("f", [.75]*8), list(values)
-    assert len(list(cache.glob("*.rf64"))) >= 3
+    # A neutral single-child bus publishes its leaf cache as its own output
+    # (renamed, not copied through a sum), so the live tree owns exactly one file.
+    caches = list(cache.glob("*.rf64"))
+    assert len(caches) == 1 and caches[0].name.endswith("-1-output.rf64"), caches
     return output
 
 
