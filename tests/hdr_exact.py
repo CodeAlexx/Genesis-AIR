@@ -1,18 +1,24 @@
-"""Exact (double precision) reference for the PQ -> SDR preview chain.
+"""Exact (double precision) reference for the native PQ -> SDR preview chain.
 
-The qualified native HDR shader and the CPU zscale/tonemap fallback both
-approximate this chain in single precision. At a few pixels the chain is
-ill-conditioned: BT.2020 -> BT.709 and the over-2 desaturation cancel large
-linear values to nearly black, and the 1/2.4 display gamma is very steep there,
-so a 1e-5 relative difference in a linear value becomes tens of u16 codes.
-Accelerated samples are therefore checked against this exact chain: five codes
-everywhere, plus the chain's own computed sensitivity to single-precision input
-error (never a guessed allowance). Chroma is upsampled bilinearly without
-rounding (left-sited, vertically centred), as the shader does; the CPU zscale
-path rounds the upsampled chroma to whole codes and uses approximate PQ, which
-is why the CPU output is not the reference for the accelerated path.
+The native path (windows/native-hdr.hlsl) defines its result as the CPU zscale
+chain: zimg's per-pass rounded 10-bit chroma reconstruction (left-sited,
+vertically centred), zimg's AVX512 ST.2084 EOTF and Rec.1886 inverse-EOTF
+approximations (constants read from the shader, provenance in
+windows/native-hdr-zimg-provenance.json), BT.2020 -> BT.709, the over-2
+desaturation and Hable with a peak of 10. This module evaluates that defined
+chain without single-precision error.
+
+At a few pixels the chain is ill-conditioned: the primaries matrix and the
+desaturation cancel large linear values to nearly black, where the display
+gamma is very steep, so a 1e-5 relative difference becomes tens of u16 codes.
+Accelerated samples pass at five codes, or within five codes plus the chain's
+own computed change under single-precision input error (never a guessed
+allowance), on at most MAX_SENSITIVE_FRACTION of the channels.
 """
 import math
+from pathlib import Path
+import re
+import struct
 import subprocess
 
 KR, KB = 0.2627, 0.0593
@@ -22,6 +28,27 @@ GU, GV = 2*KB*(1-KB)/KG, 2*KR*(1-KR)/KG
 PRIMARIES = ((1.6604910021, -0.5876411388, -0.0728498633),
              (-0.1245504745, 1.1328998971, -0.0083494226),
              (-0.0181507634, -0.1005788980, 1.1187296614))
+def _tables():
+    text = (Path(__file__).resolve().parent.parent/"windows"/"native-hdr.hlsl").read_text(encoding="utf-8")
+    tables = {}
+    for name, body in re.findall(r"static const float (\w+)\[\d+\] = \{([^}]*)\}", text):
+        # The shader stores single-precision constants: use those exact values.
+        tables[name] = [struct.unpack("<f", struct.pack("<f", float(v.strip().rstrip("f"))))[0]
+                        for v in body.split(",") if v.strip()]
+    assert len(tables["Rec1886InverseEOTF_horner"]) == 6 and len(tables["Rec1886InverseEOTF_table"]) == 32
+    assert all(len(tables[f"ST2084EOTF_horner{i}"]) == 32 for i in range(5))
+    return tables
+
+
+TABLES = _tables()
+PQ_HORNER = [TABLES[f"ST2084EOTF_horner{i}"] for i in range(5)]
+GAMMA_HORNER = TABLES["Rec1886InverseEOTF_horner"]
+GAMMA_TABLE = TABLES["Rec1886InverseEOTF_table"]
+FLT_MIN = 1.17549435e-38
+BELOW_ONE = 0.999999940
+BELOW_TWO = 1.99999988
+
+
 # Relative single-precision linear-light error the sensitivity is computed for:
 # the B70 shader's PQ differs from the exact EOTF by 9.4e-6 at most where it was
 # measured (pixel 291,83 frame 0); 3e-5 keeps a 3x margin.
@@ -42,8 +69,28 @@ def read_yuv(ffmpeg, source, frame, width, height, flags=0):
 
 
 def _pq(value):
-    p = max(value, 0.0)**(1/78.84375)
-    return 100.0*(max(p-0.8359375, 0.0)/max(18.8515625-18.6875*p, 1e-6))**(1/0.1593017578125)
+    """zimg ST.2084 EOTF approximation (32 segments, degree-4 Horner), times 100 for npl=100."""
+    x = max(value, FLT_MIN)
+    segment = int(min(x, BELOW_ONE)*32.0)
+    q = PQ_HORNER[0][segment]
+    for table in PQ_HORNER[1:]:
+        q = q*x+table[segment]
+    return max(q, 0.0)*100.0
+
+
+def _gamma(value):
+    """zimg Rec.1886 inverse EOTF approximation: mantissa polynomial times a per-exponent table."""
+    base = min(max(value, 0.0), BELOW_TWO)
+    if base < FLT_MIN:
+        return 0.0
+    mantissa, exponent = math.frexp(base)      # base = mantissa * 2**exponent, mantissa in [0.5, 1)
+    field = exponent-1+127
+    if field < 96:
+        return 0.0                              # table entry 0 is zero
+    q = GAMMA_HORNER[0]
+    for coefficient in GAMMA_HORNER[1:]:
+        q = q*(mantissa*2.0)+coefficient
+    return q*GAMMA_TABLE[field & 31]
 
 
 def _hable(x):
@@ -62,7 +109,7 @@ def _display(linear):
     r, g, b = r+(luma-r)*over, g+(luma-g)*over, b+(luma-b)*over
     signal = max(r, g, b, 1e-6)
     gain = _hable(signal)/(HABLE_PEAK*signal)
-    return [min(max(v*gain, 0.0)**(1/2.4), 1.0)*65535 for v in (r, g, b)]
+    return [min(max(_gamma(v*gain), 0.0), 1.0)*65535 for v in (r, g, b)]
 
 
 def linear_at(planes, width, height, x, y):
@@ -82,12 +129,13 @@ def _encoded(planes, width, height, x, y):
         return plane[min(max(py, 0), ch-1)*cw+min(max(px, 0), cw-1)]
     fx, fy = x*0.5, (y-0.5)*0.5
     px, py = math.floor(fx), math.floor(fy); tx, ty = fx-px, fy-py
-    def bilinear(plane):
-        top = at(plane, px, py)*(1-tx)+at(plane, px+1, py)*tx
-        bottom = at(plane, px, py+1)*(1-tx)+at(plane, px+1, py+1)*tx
-        return top*(1-ty)+bottom*ty
+    def reconstruct(plane):
+        # zimg quantizes each separable pass to whole 10-bit codes; ties round up.
+        top = math.floor(at(plane, px, py)+(at(plane, px+1, py)-at(plane, px, py))*tx+0.5)
+        bottom = math.floor(at(plane, px, py+1)+(at(plane, px+1, py+1)-at(plane, px, py+1))*tx+0.5)
+        return math.floor(top+(bottom-top)*ty+0.5)
     Y = (luma[y*width+x]-64.0)/876.0
-    U = (bilinear(u)-512.0)/896.0; V = (bilinear(v)-512.0)/896.0
+    U = (reconstruct(u)-512.0)/896.0; V = (reconstruct(v)-512.0)/896.0
     return [Y+RV*V, Y-GU*U-GV*V, Y+BU*U]
 
 

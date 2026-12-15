@@ -1909,3 +1909,10 @@ input error (2^-21 on encoded RGB, 3e-5 relative on linear light), and at most 0
 allowance. A float32 emulation of the shader passes (120 of 442,368 channels widened, largest allowance 402
 codes); the CPU output is rejected (about 9 codes off at ordinary pixels). Paths that fall back to the CPU keep
 their CPU comparison.
+Correction (same day): the native path runs windows/native-hdr.hlsl, not hdr-preview.hlsl. It defines its result
+as zimg's chain: per-pass rounded 10-bit chroma reconstruction and zimg's AVX512 ST.2084 and Rec.1886
+approximations. The first exact chain used unrounded chroma and true pow curves and failed broadly on the B70
+(p99 302 codes; the Intel box found the cause). tests/hdr_exact.py now evaluates that defined chain in double,
+reading the approximation constants from native-hdr.hlsl (provenance in native-hdr-zimg-provenance.json).
+A float32 emulation of native-hdr.hlsl against it on frames 0/1/2/7: median 0, p99 0.63 codes, 13-27 channels per
+frame over five codes, all within their computed allowance (largest 494 codes).
