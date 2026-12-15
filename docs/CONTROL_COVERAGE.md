@@ -1859,12 +1859,16 @@ swscale RGB16 downscale cost 63 ms per 4K picture against 17 ms for the earlier 
 The 12-01 shared conversion ended in `format=gbrp16le` for every source, so pictures with alpha (RGBA PNG,
 ProRes 4444, ...) lost it: `tests/preview_fit.py` saw alpha 255 everywhere ("fixture did not exercise all
 alpha levels"), while the worker before 5f0a760 passed. Sources with an alpha plane now convert to
-`gbrap16le` (also through the odd-chroma step), and because zimg widens alpha by a left shift (8-bit 255 ->
-65280) while colour is widened to full range (v * 257), the alpha plane is brought to full range with
-x + (x >> depth) (exactly v * 257 for 8-bit alpha). Sources without alpha are unchanged.
+`gbrap16le` (also through the odd-chroma step). Colour is widened to full range (v * 257), but zimg builds
+differ for alpha: Linux system zimg shifts (8-bit 255 -> 65280) while the pinned Windows FFmpeg n9.0.2-17
+already gives 65535 (the Intel box measured v * 258 when the correction was applied unconditionally).
+The worker therefore measures its own build once per alpha depth (2 x 2 planar GBRA picture, largest alpha,
+same zscale call, no resize) and applies x + (x >> depth) (exactly v * 257 for 8-bit alpha) only on a
+shifting build. preview_fit now also checks every pixel's alpha exactly (y % 256), not only the set of
+levels; a control worker that widens twice fails it. Sources without alpha are unchanged.
 
-Worker patch: `windows/gcompose-windows.patch` = `git diff --cached 5e26dc2` of the fixed tree 0f56c3a3; it
-applies cleanly to a fresh 5e26dc2 checkout, reproduces 0f56c3a3 and reverse-checks. Linux GPU (3090): preview_fit
+Worker patch: `windows/gcompose-windows.patch` = `git diff --cached 5e26dc2` of the fixed tree eb9facf1; it
+applies cleanly to a fresh 5e26dc2 checkout, reproduces eb9facf1 and reverse-checks. Linux GPU (3090): preview_fit
 passes (40 exact RGBA comparisons); old vs new worker on 19 worker tests (lazy_gpu, compound_pixels,
 native_u16_upload, picture_memory_pixels, direct_waveform_stream, hdr_preview, stabgroup_protocol, audio
 export/headroom, ...) give identical results, preview_fit being the only change (fail -> pass).

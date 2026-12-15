@@ -739,7 +739,7 @@ index 4b33e4a..d1e2452 100644
 +    return copied;
 +}
 diff --git a/gcompose/csrc/fpx_decode.c b/gcompose/csrc/fpx_decode.c
-index 8674e4c..6b676e7 100644
+index 8674e4c..757b6e0 100644
 --- a/gcompose/csrc/fpx_decode.c
 +++ b/gcompose/csrc/fpx_decode.c
 @@ -11,8 +11,39 @@
@@ -812,7 +812,7 @@ index 8674e4c..6b676e7 100644
      int width, height;
      AVRational time_base;
      AVRational frame_rate;
-@@ -36,8 +88,439 @@ typedef struct {
+@@ -36,8 +88,495 @@ typedef struct {
      // forward from a stale position.
      int64_t cur_pts;
      int have_pos;
@@ -1125,6 +1125,57 @@ index 8674e4c..6b676e7 100644
 +    c->exact_src = c->exact_sink = NULL;
 +}
 +
++/* Whether this build's zscale widens `depth`-bit alpha by a left shift (1), to the full range (0),
++ * or could not be measured (-1). Measured once per depth on a 2 x 2 planar GBRA picture whose alpha
++ * is the largest value, converted by the same zscale call without a resize. */
++static int fpx_alpha_shifts(int depth) {
++    static int known[17]; static int measured[17];
++    if (depth < 1 || depth > 16) return -1;
++    if (measured[depth]) return known[depth];
++    enum AVPixelFormat format = depth == 8 ? AV_PIX_FMT_GBRAP : depth == 10 ? AV_PIX_FMT_GBRAP10LE :
++        depth == 12 ? AV_PIX_FMT_GBRAP12LE : AV_PIX_FMT_NONE;
++    if (format == AV_PIX_FMT_NONE) return -1;
++    int result = -1;
++    AVFilterGraph* graph = avfilter_graph_alloc();
++    AVFrame *in = av_frame_alloc(), *out = av_frame_alloc();
++    AVFilterContext *source = NULL, *sink = NULL;
++    AVFilterInOut *outputs = avfilter_inout_alloc(), *inputs = avfilter_inout_alloc();
++    char args[160];
++    snprintf(args, sizeof(args), "video_size=2x2:pix_fmt=%d:time_base=1/25:pixel_aspect=1/1", format);
++    if (graph && in && out && outputs && inputs &&
++        avfilter_graph_create_filter(&source, avfilter_get_by_name("buffer"), "in", args, NULL, graph) >= 0 &&
++        avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", NULL, NULL, graph) >= 0) {
++        outputs->name = av_strdup("in"); outputs->filter_ctx = source; outputs->pad_idx = 0;
++        inputs->name = av_strdup("out"); inputs->filter_ctx = sink; inputs->pad_idx = 0;
++        if (avfilter_graph_parse_ptr(graph, "zscale=w=2:h=2:min=gbr:rin=full:m=gbr:r=full,format=gbrap16le",
++                &inputs, &outputs, NULL) >= 0 && avfilter_graph_config(graph, NULL) >= 0) {
++            in->format = format; in->width = 2; in->height = 2;
++            if (av_frame_get_buffer(in, 0) >= 0) {
++                int top = (1 << depth) - 1;
++                for (int plane = 0; plane < 4; ++plane) for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
++                    int value = plane == 3 ? top : 0;
++                    if (depth == 8) in->data[plane][(ptrdiff_t)y * in->linesize[plane] + x] = (uint8_t)value;
++                    else ((uint16_t*)(in->data[plane] + (ptrdiff_t)y * in->linesize[plane]))[x] = (uint16_t)value;
++                }
++                if (av_buffersrc_add_frame(source, in) >= 0 && av_buffersink_get_frame(sink, out) >= 0 &&
++                    out->format == AV_PIX_FMT_GBRAP16LE) {
++                    unsigned alpha = ((const uint16_t*)out->data[3])[0];
++                    if (alpha == (unsigned)top << (16 - depth)) result = 1;
++                    else if (alpha == 65535u) result = 0;
++                }
++            }
++        }
++    }
++    avfilter_inout_free(&inputs); avfilter_inout_free(&outputs);
++    av_frame_free(&in); av_frame_free(&out); avfilter_graph_free(&graph);
++    if (result < 0) {
++        fprintf(stderr, "[GA_COLOR_CONVERSION] cannot measure %d-bit alpha widening\n", depth);
++        return -1;
++    }
++    known[depth] = result; measured[depth] = 1;
++    return result;
++}
++
 +// Planar 16-bit RGB of c->frame at dw x dh (c->frame itself when it already is exactly that).
 +// NULL on failure.
 +static AVFrame* fpx_exact_frame(FpxCtx* c, int dw, int dh) {
@@ -1170,18 +1221,23 @@ index 8674e4c..6b676e7 100644
 +    av_frame_unref(c->exact_out);
 +    if (av_buffersrc_add_frame_flags(c->exact_src, frame, AV_BUFFERSRC_FLAG_KEEP_REF) < 0 ||
 +        av_buffersink_get_frame(c->exact_sink, c->exact_out) < 0) return NULL;
-+    // zimg widens alpha by a left shift (8-bit 255 -> 65280); colour channels are widened to the
-+    // full range (v * 257). Bring alpha to the same full range: x + (x >> depth) is exactly
-+    // v * 257 for 8-bit alpha (255 -> 65535) and the full-range value for 10/12-bit alpha.
++    // Alpha below 16 bits: colour is widened to the full range (v * 257), but zimg builds differ
++    // for alpha (Linux system zimg shifts, 255 -> 65280; the pinned Windows FFmpeg already gives
++    // 65535). fpx_alpha_shifts measures this build once per depth; only a shifting build gets
++    // x + (x >> depth), which is exactly v * 257 for 8-bit alpha.
 +    const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(frame->format);
 +    if (c->exact_out->format == AV_PIX_FMT_GBRAP16LE && d && (d->flags & AV_PIX_FMT_FLAG_ALPHA) &&
 +        d->comp[3].depth < 16) {
-+        AVFrame* o = c->exact_out;
-+        if (av_frame_make_writable(o) < 0) return NULL;
 +        int depth = d->comp[3].depth;
-+        for (int y = 0; y < o->height; ++y) {
-+            uint16_t* a = (uint16_t*)(o->data[3] + (ptrdiff_t)y * o->linesize[3]);
-+            for (int x = 0; x < o->width; ++x) a[x] = (uint16_t)(a[x] + (a[x] >> depth));
++        int shifts = fpx_alpha_shifts(depth);
++        if (shifts < 0) return NULL;
++        if (shifts) {
++            AVFrame* o = c->exact_out;
++            if (av_frame_make_writable(o) < 0) return NULL;
++            for (int y = 0; y < o->height; ++y) {
++                uint16_t* a = (uint16_t*)(o->data[3] + (ptrdiff_t)y * o->linesize[3]);
++                for (int x = 0; x < o->width; ++x) a[x] = (uint16_t)(a[x] + (a[x] >> depth));
++            }
 +        }
 +    }
 +    return c->exact_out;
@@ -1252,7 +1308,7 @@ index 8674e4c..6b676e7 100644
  void* fpx_open(const char* path) {
      FpxCtx* c = (FpxCtx*)calloc(1, sizeof(FpxCtx));
      if (!c) return NULL;
-@@ -49,21 +532,142 @@ void* fpx_open(const char* path) {
+@@ -49,21 +588,142 @@ void* fpx_open(const char* path) {
      c->vindex = idx;
      AVStream* st = c->fmt->streams[idx];
      c->dec = avcodec_alloc_context3(codec);
@@ -1398,7 +1454,7 @@ index 8674e4c..6b676e7 100644
  int fpx_width(void* h)  { return h ? ((FpxCtx*)h)->width  : 0; }
  int fpx_height(void* h) { return h ? ((FpxCtx*)h)->height : 0; }
  
-@@ -73,9 +677,15 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -73,9 +733,15 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      if (!h || !out) return -1;
      FpxCtx* c = (FpxCtx*)h;
      if (out_size < c->width * c->height * 4) return -2;
@@ -1415,7 +1471,7 @@ index 8674e4c..6b676e7 100644
      // seek to keyframe at or before target, then decode forward (scrubbing path)
      if (av_seek_frame(c->fmt, c->vindex, target, AVSEEK_FLAG_BACKWARD) < 0) return -3;
      avcodec_flush_buffers(c->dec);
-@@ -85,14 +695,11 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -85,14 +751,11 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1433,7 +1489,7 @@ index 8674e4c..6b676e7 100644
                          break;
                      }
                  }
-@@ -107,14 +714,10 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -107,14 +770,10 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
      // remaining frames and take the first at/after target. Mirrors ffmpeg's end-of-stream drain.
      if (got != 0) {
          avcodec_send_packet(c->dec, NULL);
@@ -1450,7 +1506,7 @@ index 8674e4c..6b676e7 100644
                  break;
              }
          }
-@@ -127,14 +730,13 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
+@@ -127,14 +786,13 @@ int fpx_decode_frame_rgba(void* h, int frame_index, unsigned char* out, int out_
  int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow, int oh) {
      if (!h || !out || ow <= 0 || oh <= 0) return -1;
      FpxCtx* c = (FpxCtx*)h;
@@ -1471,7 +1527,7 @@ index 8674e4c..6b676e7 100644
      if (av_seek_frame(c->fmt, c->vindex, target, AVSEEK_FLAG_BACKWARD) < 0) return -3;
      avcodec_flush_buffers(c->dec);
      c->have_pos = 0; // sibling seek invalidates the _letterbox forward-decode position
-@@ -142,14 +744,12 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+@@ -142,14 +800,12 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
      while (got != 0 && av_read_frame(c->fmt, c->pkt) >= 0) {
          if (c->pkt->stream_index == c->vindex) {
              if (avcodec_send_packet(c->dec, c->pkt) == 0) {
@@ -1490,7 +1546,7 @@ index 8674e4c..6b676e7 100644
                      }
                  }
              }
-@@ -161,14 +761,11 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+@@ -161,14 +817,11 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
      // last ~GOP of a clip decodes instead of returning black.
      if (got != 0) {
          avcodec_send_packet(c->dec, NULL);
@@ -1508,7 +1564,7 @@ index 8674e4c..6b676e7 100644
              }
          }
      }
-@@ -180,23 +777,14 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
+@@ -180,23 +833,14 @@ int fpx_decode_frame_scaled(void* h, int frame_index, unsigned char* out, int ow
  int fpx_decode_next_scaled(void* h, unsigned char* out, int ow, int oh) {
      if (!h || !out || ow <= 0 || oh <= 0) return -1;
      FpxCtx* c = (FpxCtx*)h;
@@ -1536,7 +1592,7 @@ index 8674e4c..6b676e7 100644
                  }
              }
          }
-@@ -220,23 +808,239 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+@@ -220,23 +864,239 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
      if (dh < 2) dh = 2;
      dw &= ~1; dh &= ~1;
      int ox = (ow - dw) / 2, oy = (oh - dh) / 2;
@@ -1787,7 +1843,7 @@ index 8674e4c..6b676e7 100644
  // Like fpx_decode_frame_scaled but ASPECT-PRESERVING (letterbox/pillarbox into ow x oh).
  // Forward-decode window (frames): a request this many frames AHEAD of the current decoder position
  // (or fewer) decodes forward WITHOUT seeking — the sequential playback/render case. A larger forward
-@@ -245,10 +1049,70 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
+@@ -245,10 +1105,70 @@ static int fpx_lb_blit(FpxCtx* c, unsigned char* out, int ow, int oh) {
  // returns the exact frame); it only trades a seek for a forward decode. ~1 GOP is the sweet spot.
  #define FPX_SEQ_FWD_WINDOW 300
  
@@ -1860,7 +1916,7 @@ index 8674e4c..6b676e7 100644
  
      // Decide seek vs forward-decode. We can decode FORWARD from the current position (no seek) only
      // when the position is known AND the target is strictly ahead of it AND within FPX_SEQ_FWD_WINDOW
-@@ -268,16 +1132,19 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
+@@ -268,16 +1188,19 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
      // reordered frames that must be received before feeding new packets), feed a packet only when the
      // decoder asks (EAGAIN), and at end-of-packets flush (send NULL) to drain the tail GOP so a
      // clip's last frames decode instead of returning black (preserves the b223433 EOF-drain fix).
@@ -1883,7 +1939,7 @@ index 8674e4c..6b676e7 100644
                  return 0;
              }
              continue; // frame is before target: drop it and keep receiving
-@@ -302,15 +1169,30 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
+@@ -302,15 +1225,30 @@ int fpx_decode_frame_letterbox(void* h, int frame_index, unsigned char* out, int
      }
  }
  
@@ -1915,7 +1971,7 @@ index 8674e4c..6b676e7 100644
                      if (fpx_lb_blit(c, out, ow, oh) < 0) { av_packet_unref(c->pkt); return -4; }
                      got = 0; break;
                  }
-@@ -327,17 +1209,16 @@ int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
+@@ -327,17 +1265,16 @@ int fpx_decode_next_letterbox(void* h, unsigned char* out, int ow, int oh) {
  int fpx_decode_next_rgba(void* h, unsigned char* out, int out_size) {
      if (!h || !out) return -1;
      FpxCtx* c = (FpxCtx*)h;
@@ -1938,7 +1994,7 @@ index 8674e4c..6b676e7 100644
                  }
              }
          }
-@@ -359,7 +1240,7 @@ int fpx_nframes(void* h) {
+@@ -359,7 +1296,7 @@ int fpx_nframes(void* h) {
      if (st->nb_frames > 0) return (int)st->nb_frames;
      if (c->fmt->duration > 0 && c->frame_rate.num > 0) {
          double secs = (double)c->fmt->duration / AV_TIME_BASE;
@@ -1947,7 +2003,7 @@ index 8674e4c..6b676e7 100644
      }
      return 0;
  }
-@@ -367,10 +1248,24 @@ int fpx_nframes(void* h) {
+@@ -367,10 +1304,24 @@ int fpx_nframes(void* h) {
  void fpx_close(void* h) {
      if (!h) return;
      FpxCtx* c = (FpxCtx*)h;

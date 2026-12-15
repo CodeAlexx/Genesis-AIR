@@ -101,6 +101,10 @@ def main():
                 assert len(raw) == cw * ch * 4 and any(raw[::4]), "empty full composition"
                 if cw == 256:
                     assert set(raw[3::4]) == set(range(256)), "fixture did not exercise all alpha levels"
+                    # Every pixel keeps its exact source alpha (y % 256): a doubled or shifted
+                    # 8-to-16-bit widening moves whole ranges of levels by one.
+                    wrong = [(at % cw, at // cw) for at, value in enumerate(raw[3::4]) if value != (at // cw) % 256]
+                    assert not wrong, ("alpha differs from the source", len(wrong), wrong[:4])
                 ask(f"FLOAT {payload} {wire(float_output)}")
                 floats = float_output.read_bytes()
                 assert len(floats) == cw * ch * 16
