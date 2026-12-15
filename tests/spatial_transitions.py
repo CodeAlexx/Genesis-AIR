@@ -5,6 +5,7 @@ second preview render. Flat wipe sources expose the fixed 36-sequence-pixel soft
 edge; detailed slide/zoom sources expose coordinate rounding before fitting.
 """
 
+from array import array
 import argparse
 import copy
 import csv
@@ -22,6 +23,16 @@ from preview_fit import fitted
 KINDS = ("crossfade", "dissolve", "wipe_lr", "wipe_rl", "wipe_up", "wipe_down",
          "slide_lr", "zoom", "iris", "clock", "barn_door")
 BASELINE_SHA256 = "d8cad5ec8cf0b2100134eaa9c13bd1f38c2292d780c0041d2dc2df32adab829c"
+
+
+def master_rgba8(ffmpeg, master, frame):
+    """One master picture as 8-bit RGBA, rounded like the worker's monitor: round(v * 255 / 65535)
+    from the 16-bit FFV1 samples. FFmpeg's own 16-to-8-bit conversion rounds differently
+    (it reads 140 * 257 as 141), which is not the documented monitor sampling."""
+    wide = run([ffmpeg, "-nostdin", "-v", "error", "-i", master,
+                "-vf", f"select=eq(n\\,{frame})", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba64le", "pipe:1"])
+    values = array("H"); values.frombytes(wide)
+    return bytes((value * 255 + 32767) // 65535 for value in values)
 
 
 def baseline_picture(binary, project, scratch, report, env):
@@ -103,8 +114,7 @@ def persistent_seam(root, shape, size, base, sources, binary, worker, client, wr
         assert (int(receipt["generation"]), int(receipt["frame"]), int(receipt["snapshot"])) == (index+1, frame, 1), receipt
         expected_size = size if frame in (2, 3) else fitted_size
         assert (int(receipt["canvas_width"]), int(receipt["canvas_height"])) == expected_size, receipt
-        raw = run([ffmpeg, "-nostdin", "-v", "error", "-i", master,
-                   "-vf", f"select=eq(n\\,{frame})", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        raw = master_rgba8(ffmpeg, master, frame)
         assert len(raw) == width*height*4
         expected = fitted(raw, width, height, *MONITOR)
         shown = (scratch / f"picture-{index}.rgba").read_bytes()
@@ -200,9 +210,7 @@ def main():
                     streams = json.loads(run([ffprobe, "-v", "error", "-show_streams", "-of", "json", master]))
                     video = next(stream for stream in streams["streams"] if stream["codec_type"] == "video")
                     assert (video["width"], video["height"], video["codec_name"], video["pix_fmt"]) == (width, height, "ffv1", "gbrp16le"), video
-                    raw = run([ffmpeg, "-nostdin", "-v", "error", "-i", master,
-                               "-vf", "select=eq(n\\,1)", "-frames:v", "1", "-f", "rawvideo",
-                               "-pix_fmt", "rgba", "pipe:1"])
+                    raw = master_rgba8(ffmpeg, master, 1)
                     assert len(raw) == width * height * 4
                     expected = Image.frombytes("RGBA", MONITOR, fitted(raw, width, height, *MONITOR)).convert("RGB")
                     entry.update(actual_aspect_box=shown.getbbox(), expected_aspect_box=expected.getbbox(),

@@ -172,9 +172,10 @@ def leaf_image(source, frame, size):
             rgb=source["color"] or coded(frame)
             pixels=[tuple(value/255 for value in rgb)+(1.,)]*(SIZE[0]*SIZE[1])
         return SIZE[0],SIZE[1],pixels
-    # The existing native leaf decoder uses bicubic, accurate-rounding 16-bit
-    # conversion into an even fitted rectangle. Independently decode that
-    # source reference with shared FFmpeg, never with a Genesis output. The
+    # The native leaf decoder converts and resizes in one zimg call (the shared
+    # picture conversion, 2026-12-01: bicubic b=0 c=0.6, RGB source read as full
+    # range) into an even fitted rectangle. Independently decode that source
+    # reference with shared FFmpeg's zscale, never with a Genesis output. The
     # completed child-to-parent FLOATDIM fit below remains nearest sampling.
     width,height=size
     if SIZE[0]*height>=width*SIZE[1]:
@@ -185,7 +186,7 @@ def leaf_image(source, frame, size):
     inner_height=max(2,inner_height)&~1
     if size not in source["fitted"]:
         payload=run([source["ffmpeg"],"-nostdin","-v","error","-i",source["path"],
-                     "-map","0:v:0","-vf",f"scale={inner_width}:{inner_height}:flags=bicubic+accurate_rnd",
+                     "-map","0:v:0","-vf",f"zscale=w={inner_width}:h={inner_height}:f=bicubic:param_a=0:param_b=0.6:min=gbr:rin=full:m=gbr:r=full,format=gbrp16le",
                      "-f","rawvideo","-pix_fmt","rgba64le","pipe:1"]).stdout
         decoded=array("H");decoded.frombytes(payload)
         assert len(decoded)==SOURCE_FRAMES*inner_width*inner_height*4

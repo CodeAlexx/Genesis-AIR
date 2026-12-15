@@ -80,7 +80,10 @@ def stream_contract(root,worker,source,expected,ffmpeg):
             assert np.array_equal(pcm(out),quantize(expected[cursor:cursor+4800]))
             cursor+=4800;rows.append(dict(case='invalid-whole-tail',retained_graph_preserved=True,maximum_pcm_error=0))
         out=root/'protocol-tail-budget.wav';p.command(f'PLAYWAVE {wire(out)} 4800')
-        p.command(f'AUDIO {wire(source)} 0 4 0 1 0 0 4 0 aecho=0.8:0.9:6000:0.4 AUDIOCTX:0:4:192000:0:192000:TAIL','GA_AUDIO_CONTEXT_TAIL')
+        # Since 2026-12-01 an echo tail is bounded by the sum of its aecho delays (at most 60 s),
+        # so a 6 s echo alone is accepted. A trailing adelay makes the actual native tail 2 s
+        # longer than that echo bound: the worker must refuse it at EOF without a partial WAV.
+        p.command(f'AUDIO {wire(source)} 0 4 0 1 0 0 4 0 aecho=0.8:0.9:6000:0.4,adelay=2000|2000 AUDIOCTX:0:4:192000:0:192000:TAIL','GA_AUDIO_CONTEXT_TAIL')
         assert not out.exists(),'Failed tail budget published a WAV'
         out=root/'protocol-tail-budget-recovery.wav';p.command(f'PLAYWAVE {wire(out)} 4800')
         p.command(line(cursor,4800));p.command('WAVECLOSE '+wire(out))
