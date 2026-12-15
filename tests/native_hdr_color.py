@@ -1,8 +1,10 @@
 """Qualified native P010/PQ color, exact fallback and actual runtime identity.
 
-Every output channel must be finite. Accelerated native samples retain the
-existing five-u16-code limit; explicit reference/HDR/unsupported/fault paths
-remain byte-exact. Existing compatibility gates keep their exact expectations.
+Every output channel must be finite. Accelerated native samples are checked
+against the exact double-precision chain (hdr_exact.py): five u16 codes, plus
+the chain's own computed sensitivity at ill-conditioned pixels. A path that
+fell back to the CPU stays byte-exact against the CPU reference, as do the
+explicit reference/HDR/unsupported/fault paths. Existing compatibility gates keep their exact expectations.
 """
 import argparse
 from array import array
@@ -17,6 +19,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
 
+import hdr_exact
 from media_runtime import tool
 from preview_fit import wire
 from video_transfer import neutral
@@ -105,6 +108,17 @@ def compare(expected, actual, exact):
     return checks, worst
 
 
+def compare_exact(planes, actual, size):
+    checks = sensitive = 0; worst = 0.0; widest = 5.0
+    for frame_planes, output in zip(planes, actual):
+        samples = array("f"); samples.frombytes(output.read_bytes())
+        assert all(math.isfinite(value) for value in samples)
+        assert all(samples[index] == 1 for index in range(3, len(samples), 4))
+        result = hdr_exact.check(frame_planes, size[0], size[1], samples)
+        checks += result[0]; worst = max(worst, result[1]); sensitive += result[2]; widest = max(widest, result[3])
+    return checks, worst, sensitive, widest
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--worker", required=True, type=Path)
@@ -137,15 +151,23 @@ def main():
                 capture_output=True, timeout=90, creationflags=FLAGS)
             assert encoded.returncode == 0, encoded.stderr
             source_hash = digest(source); frames = [0,1,2,7,0]
-            references = {}
+            references = {}; planes = []
             def case(name, size=(512,288), native="0", gpu="0", exact=True,
                      reference=False, hdr=False, fault=None, runtime=None, forced=False):
                 key=(size,hdr)
                 if key not in references:
                     references[key],_ = capture(worker,source,frames,size,root,"cpu-"+str(len(references)),hdr=hdr)
                 actual,logs = capture(worker,source,frames,size,root,name,native,gpu,reference,hdr,fault,runtime,forced)
-                checks,worst = compare(references[key],actual,exact)
                 entries = sum(line.startswith("NATIVEHDR ") for line in logs)
+                exact_check = None
+                if not exact and entries:
+                    assert size == (512,288) and not hdr, (name, "exact chain covers the dense SDR preview")
+                    if not planes:
+                        planes.extend(hdr_exact.read_yuv(tool(worker,"ffmpeg"),source,frame,512,288,FLAGS) for frame in frames)
+                    exact_check = compare_exact(planes,actual,size)
+                    checks,worst = exact_check[0],exact_check[1]
+                else:
+                    checks,worst = compare(references[key],actual,exact)
                 guards = [line.strip() for line in logs if line.startswith("NATIVEHDR_GUARD ")]
                 if not exact:
                     if args.require_qualified:
@@ -167,7 +189,10 @@ def main():
                     assert len(guards)==1 and "qualified=0" in guards[0] and "held_files=0" in guards[0]
                 if name in ("default-GPU-disabled","native-disabled","reference-override","HDR-master","fitted-fallback","forced-CPU"):
                     assert not guards, (name,"unnecessary runtime hash")
-                report["cases"].append(dict(name=name,channel_checks=checks,max_codes=worst,exact=exact,shader_entries=entries,guards=guards))
+                entry=dict(name=name,channel_checks=checks,max_codes=worst,exact=exact,shader_entries=entries,guards=guards)
+                if exact_check:
+                    entry.update(reference="exact double-precision chain",sensitive_channels=exact_check[2],widest_allowance_codes=exact_check[3])
+                report["cases"].append(entry)
             case("default-qualified",native=None,gpu="1",exact=False)
             case("explicit-qualified",native="1",exact=False)
             case("default-GPU-disabled",native=None)
@@ -201,8 +226,12 @@ def main():
                 selected=[0,1,2,100,500,1000,args.last_frame,0]
                 baseline,_=capture(worker,supplied,selected,(3840,2160),root,"supplied-reference")
                 actual,logs=capture(worker,supplied,selected,(3840,2160),root,"supplied-native",native=None,gpu="1")
-                checks,worst=compare(baseline,actual,False)
                 entries=sum(line.startswith("NATIVEHDR ") for line in logs)
+                if entries:
+                    supplied_planes=[hdr_exact.read_yuv(tool(worker,"ffmpeg"),supplied,frame,3840,2160,FLAGS) for frame in selected]
+                    checks,worst,sensitive,widest=compare_exact(supplied_planes,actual,(3840,2160)); del supplied_planes
+                else:
+                    checks,worst=compare(baseline,actual,False)
                 if args.require_qualified:
                     assert entries==len(selected)
                 assert digest(supplied)==before

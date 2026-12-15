@@ -1892,3 +1892,20 @@ the kernel and the oracle.
 The lower-track zoom kernel k_zoom (overlap-zoom goes through it) now uses fpx_div as well; the Intel box found
 it still dividing with '/'. No other nearest-sample pick divides (the transform effect's rotate/scale samples
 continuously). Patch tree 7f98fda68d3f2242d7513c233e6391eb06ecf15c; Linux: transition_controls_media 33/33, upper_transition_protocol passes.
+
+## Native HDR preview checked against the exact chain (2026-12-15, owner decision)
+
+native_hdr_color compared the B70 shader with the CPU zscale/tonemap output at five codes and failed by up to
+48 codes at 22 of 589,824 channels. Measured stage values showed every stage after PQ is exact in the shader; the
+failing channels are ill-conditioned: BT.2020 -> BT.709 plus the over-2 desaturation cancel large linear values
+to nearly black, where the 1/2.4 gamma is steep. At (291,83) frame 0 the exact double result is 3254.7 codes,
+the shader 3286.5, the CPU 3239.0 and perfect single precision 3277.5, so no float path meets five codes there.
+The CPU path is not exact either: zscale rounds the upsampled chroma to whole codes and uses approximate PQ
+(agamma). Owner decision: compare against the exact answer. tests/hdr_exact.py computes the chain in double
+from the decoded source codes (bilinear chroma without rounding, left-sited, vertically centred; every stage
+after the encoded RGB was matched against FFmpeg with agamma=0 to 0.003 codes). A shader sample passes at five
+codes, or where the chain is ill-conditioned within five codes plus the chain's own change under single-precision
+input error (2^-21 on encoded RGB, 3e-5 relative on linear light), and at most 0.1% of channels may use the wider
+allowance. A float32 emulation of the shader passes (120 of 442,368 channels widened, largest allowance 402
+codes); the CPU output is rejected (about 9 codes off at ordinary pixels). Paths that fall back to the CPU keep
+their CPU comparison.
