@@ -202,9 +202,9 @@ def main():
                                       ("bad-gradient", dict(gradient=2), "text gradient must be 0 or 1"),
                                       ("bad-outline-colour", dict(outline_r=2), "text outline colour channels must be between 0 and 1"),
                                       ("bad-softness", dict(shadow_softness=50), "text shadow softness is out of range"),
-                                      ("bad-missing", dict(), "no installed font has a glyph for U+E000")):
+                                      ("bad-missing", dict(), "no installed font has a glyph for U+10FFFD")):
             path = root / f"{name}.air"
-            content = "A" if name == "bad-missing" else "AIR Title 2026"
+            content = "A􏿽" if name == "bad-missing" else "AIR Title 2026"
             path.write_text(json.dumps(document(params, content=content)), encoding="utf-8")
             done = subprocess.run([str(binary), "export", str(root / f"{name}.mkv"), str(path)], env=env,
                                   capture_output=True, text=True, timeout=90,
