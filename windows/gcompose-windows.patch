@@ -2414,7 +2414,7 @@ index 805883d..666ec81 100644
              int r = fpx__send_audio_frame(e);
              if (r < 0) ret = r;
 diff --git a/gcompose/csrc/fpx_gpu.c b/gcompose/csrc/fpx_gpu.c
-index 0705636..a669ffd 100644
+index 0705636..d2a5412 100644
 --- a/gcompose/csrc/fpx_gpu.c
 +++ b/gcompose/csrc/fpx_gpu.c
 @@ -24,10 +24,17 @@
@@ -2556,7 +2556,7 @@ index 0705636..a669ffd 100644
  "  float a=over[i+3]*op, inv=1.0f-a;\n"
  "  dst[i+0]=over[i+0]*a+base[i+0]*inv; dst[i+1]=over[i+1]*a+base[i+1]*inv; dst[i+2]=over[i+2]*a+base[i+2]*inv; dst[i+3]=base[i+3];\n"
  "}\n"
-@@ -165,6 +244,36 @@ static const char* KSRC =
+@@ -165,6 +244,40 @@ static const char* KSRC =
  "  if(m==11) return o>=1.0f ? 1.0f : fmin(1.0f,b/(1.0f-o)); // Colour dodge\n"
  "  return o;                                              // 0 = Normal\n"
  "}\n"
@@ -2573,6 +2573,10 @@ index 0705636..a669ffd 100644
 +"  float3 blend=(float3)(fpx_blend(b.x,o.x,mode),fpx_blend(b.y,o.y,mode),fpx_blend(b.z,o.z,mode));\n"
 +"  return ao>0.0f?(float4)((a*((1.0f-ba)*o.xyz+ba*blend)+ba*(1.0f-a)*b.xyz)/ao,ao):(float4)(0.0f);\n"
 +"}\n"
++// Correctly rounded single-precision a/b on every device: OpenCL lets '/' be up to 2.5 ulp off
++// (the Intel B70 driver is), which moved exact zoom sample ties (-1.0 -> row 0). One fma residual
++// step returns the exact quotient whenever it is representable, as IEEE division does.
++"float fpx_div(float a,float b){float q=a/b;float r=fma(-q,b,a);return fma(r,1.0f/b,q);}\n"
 +"__kernel void k_upper_transition(__global const float* lower,__global const float* outgoing,__global const float* incoming,__global float* dst,int kind,float t,float param,int om,int im){\n"
 +"  int x=get_global_id(0),y=get_global_id(1);if(x>=VW||y>=VH)return;int i=IDX(x,y),si=i;\n"
 +"  float4 b=vload4(0,lower+i),o=vload4(0,outgoing+i);float w=t;\n"
@@ -2581,7 +2585,7 @@ index 0705636..a669ffd 100644
 +"  else if(kind==3)w=clamp01((t*(float)VH-(float)(VH-1-y))/36.0f+0.5f);\n"
 +"  else if(kind==4)w=clamp01((t*(float)VH-(float)y)/36.0f+0.5f);\n"
 +"  else if(kind==5){int sx=(int)((float)x-(1.0f-t)*(float)VW+0.5f);w=(sx>=0&&sx<VW)?1.0f:0.0f;if(w>0.0f)si=IDX(sx,y);}\n"
-+"  else if(kind==6){float cx=(float)VW*0.5f,cy=(float)VH*0.5f,scale=0.25f+0.75f*t;int sx=(int)(cx+((float)x-cx)/scale+0.5f),sy=(int)(cy+((float)y-cy)/scale+0.5f);w=(sx>=0&&sx<VW&&sy>=0&&sy<VH)?1.0f:0.0f;if(w>0.0f)si=IDX(sx,sy);}\n"
++"  else if(kind==6){float cx=(float)VW*0.5f,cy=(float)VH*0.5f,scale=0.25f+0.75f*t;int sx=(int)(cx+fpx_div((float)x-cx,scale)+0.5f),sy=(int)(cy+fpx_div((float)y-cy,scale)+0.5f);w=(sx>=0&&sx<VW&&sy>=0&&sy<VH)?1.0f:0.0f;if(w>0.0f)si=IDX(sx,sy);}\n"
 +"  else if(kind==7){float p=fmax(param,1.0f),l=o.x*0.299f+o.y*0.587f+o.z*0.114f;w=clamp01((t*(1.0f+1.0f/p)-l)*p);}\n"
 +"  else if(kind==8){float nx=(float)x/(float)VW-0.5f,ny=(float)y/(float)VH-0.5f;w=sqrt(nx*nx+ny*ny)<=t*0.72f?1.0f:0.0f;}\n"
 +"  else if(kind==9){float nx=(float)x/(float)VW-0.5f,ny=(float)y/(float)VH-0.5f;w=(atan2(nx,-ny)+M_PI_F)/(2.0f*M_PI_F)<=t?1.0f:0.0f;}\n"
@@ -2593,7 +2597,7 @@ index 0705636..a669ffd 100644
  // picture-in-picture: shrink whole over into normalized rect [px,py,pw,ph]. The composite weight is
  // over.a * op, so a pixel whose OVER ALPHA was zeroed (e.g. by k_chroma keying out the green screen)
  // contributes nothing and the base (track1) shows through — this is what makes the chroma key visible
-@@ -172,12 +281,38 @@ static const char* KSRC =
+@@ -172,12 +285,38 @@ static const char* KSRC =
  // P31: the over RGB is first combined with the base through fpx_blend(base,over,blend) per channel,
  // THEN the standard alpha-over runs on that blended colour. blend==0 (Normal) => fpx_blend returns the
  // over colour unchanged => this is BYTE-IDENTICAL to the pre-P31 composite. Blend 1..11 alter it.
@@ -2633,7 +2637,7 @@ index 0705636..a669ffd 100644
  "    float a=over[si+3]*op, inv=1.0f-a;\n"
  "    float cr=fpx_blend(base[i+0],over[si+0],blend), cg=fpx_blend(base[i+1],over[si+1],blend), cb=fpx_blend(base[i+2],over[si+2],blend);\n"
  "    dst[i+0]=cr*a+base[i+0]*inv; dst[i+1]=cg*a+base[i+1]*inv; dst[i+2]=cb*a+base[i+2]*inv; dst[i+3]=base[i+3];\n"
-@@ -265,71 +400,101 @@ static const char* KSRC =
+@@ -265,71 +404,101 @@ static const char* KSRC =
  "  d[i+0]=clamp01(rr*sl+noise); d[i+1]=clamp01(gg*sl+noise); d[i+2]=clamp01(bb*sl+noise); d[i+3]=s[i+3];\n"
  "}\n"
  // ---- transitions (t in [0,1]; alpha from base) ----
@@ -2755,7 +2759,7 @@ index 0705636..a669ffd 100644
  "}\n"
  // ---- P2 color/transform effects (Shotcut-parity) ----
  // 3-way color wheels: per channel out = clamp01( pow( clamp01(in*gain + lift), 1/gamma ) ). Identity
-@@ -420,7 +585,7 @@ static const char* KSRC =
+@@ -420,7 +589,7 @@ static const char* KSRC =
  // into 'd'. Inverse map: for each dst pixel, undo the scale (divide) and rotation (rotate by -rot),
  // sample s. Out-of-bounds -> transparent black. Identity at rot=0, scale=1. Reads s, writes d (NEVER
  // the same buffer in place — caller passes a distinct source copy). 'rot_deg'/'scl' are NOT reserved.
@@ -2764,7 +2768,7 @@ index 0705636..a669ffd 100644
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int di=IDX(x,y);\n"
  "  float cx=(float)w*0.5f, cy=(float)h*0.5f;\n"
  "  float sf=(scl>1e-4f?scl:1e-4f);\n"
-@@ -435,36 +600,69 @@ static const char* KSRC =
+@@ -435,36 +604,69 @@ static const char* KSRC =
  "  int cy0=y0<0?0:(y0>h-1?h-1:y0), cy1=y1<0?0:(y1>h-1?h-1:y1);\n"
  "  int i00=IDX(cx0,cy0), i10=IDX(cx1,cy0), i01=IDX(cx0,cy1), i11=IDX(cx1,cy1);\n"
  "  float w00=(1.0f-fx)*(1.0f-fy), w10=fx*(1.0f-fy), w01=(1.0f-fx)*fy, w11=fx*fy;\n"
@@ -2843,7 +2847,7 @@ index 0705636..a669ffd 100644
  "}\n"
  // ---- P7 COLOR filters (Shotcut-parity). Both run on the composited OUTB AFTER the P6 filters (flip),
  // BEFORE the look, in place per-pixel (own pixel only), in the pinned order HSL -> LEVELS. Each is a
-@@ -882,7 +1080,7 @@ static const char* KSRC =
+@@ -882,7 +1084,7 @@ static const char* KSRC =
  // (inside) to 0 (outside): m=1 for dist<=1-fw, m=0 for dist>=1, linear in between; 'inv' flips it.
  // RGB is scaled by m (alpha also scales in an upper-clip pass). VW/VH/IDX are existing macros;
  // none of the locals (nx/ny/dx/dy/dist/fw/m) are reserved OpenCL words.
@@ -2852,7 +2856,7 @@ index 0705636..a669ffd 100644
  "  int x=get_global_id(0),y=get_global_id(1); if(x>=VW||y>=VH) return; int i=IDX(x,y);\n"
  "  float nx=((float)x+0.5f)/(float)VW, ny=((float)y+0.5f)/(float)VH;\n"
  "  float dx=(nx-cx)/fmax(rw,1e-4f), dy=(ny-cy)/fmax(rh,1e-4f);\n"
-@@ -891,7 +1089,7 @@ static const char* KSRC =
+@@ -891,7 +1093,7 @@ static const char* KSRC =
  "  float m;\n"
  "  if(dist<=1.0f-fw) m=1.0f; else if(dist>=1.0f) m=0.0f; else m=(1.0f-dist)/fw;\n"
  "  if(inv) m=1.0f-m;\n"
@@ -2861,7 +2865,7 @@ index 0705636..a669ffd 100644
  "  if(cut_alpha) d[i+3]*=m;\n"
  "}\n"
  // ---- P38 DISTORTION FILTER BATCH (Shotcut-parity distort family). Three per-clip filters run on the
-@@ -965,14 +1163,17 @@ static const char* KSRC =
+@@ -965,14 +1167,17 @@ static const char* KSRC =
  "}\n"
  // FADE TO BLACK (P45): multiply RGB by the fade factor f (0=black, 1=full). f>=1 never reaches here
  // (caller skips), so a non-faded frame is byte-identical. Alpha untouched.
@@ -2882,7 +2886,7 @@ index 0705636..a669ffd 100644
  static cl_kernel kHistClear,kHist;
  static cl_kernel kGridClear,kWaveAcc,kWaveImg,kVecAcc,kVecImg;
  static cl_kernel kParadeClear,kParadeAcc,kParadeImg;
-@@ -994,52 +1195,596 @@ static cl_kernel kSolarize; // P41 solarize (per-channel v>thr -> 1-v; in-place
+@@ -994,52 +1199,596 @@ static cl_kernel kSolarize; // P41 solarize (per-channel v>thr -> 1-v; in-place
  static cl_kernel kTemp; // P41 colour temperature (warm/cool R/B shift, green unchanged; in-place on OUTB)
  static cl_kernel kFade; // P45 video fade-to-black (multiply RGB by the per-frame fade factor; in-place on OUTB)
  static cl_kernel kChroma; // P4 chroma key (green-screen) on the OVER buffer
@@ -3501,7 +3505,7 @@ index 0705636..a669ffd 100644
    kBright=K("k_brightness"); kContrast=K("k_contrast"); kSat=K("k_saturation"); kLut=K("k_lut3d"); kVhs=K("k_vhs");
    kHistClear=K("k_hist_clear"); kHist=K("k_hist");
    kGridClear=K("k_grid_clear"); kWaveAcc=K("k_wave_acc"); kWaveImg=K("k_wave_img"); kVecAcc=K("k_vec_acc"); kVecImg=K("k_vec_img");
-@@ -1062,94 +1807,98 @@ int fpx_gpu_init(void){
+@@ -1062,94 +1811,98 @@ int fpx_gpu_init(void){
    kSolarize=K("k_solarize"); // P41 solarize
    kTemp=K("k_temp"); // P41 colour temperature
    kFade=K("k_fade"); // P45 video fade-to-black
@@ -3641,7 +3645,7 @@ index 0705636..a669ffd 100644
  }
  
  // upload an RGBA8 frame to slot (0=base,1=over,2=trans): staging u8 -> unpack -> float buf.
-@@ -1164,24 +1913,64 @@ int fpx_gpu_upload_u8(int slot, const unsigned char* rgba8){
+@@ -1164,24 +1917,64 @@ int fpx_gpu_upload_u8(int slot, const unsigned char* rgba8){
    clSetKernelArg(kUnpack,0,sizeof(cl_mem),&g_stage); clSetKernelArg(kUnpack,1,sizeof(cl_mem),&g_buf[slot]);
    return launch(kUnpack);
  }
@@ -3707,7 +3711,7 @@ index 0705636..a669ffd 100644
    launch(k);
  }
  // P2 TRANSFORM: rotate (degrees) + uniform scale the BASE frame (TRACK1 buffer) about its center,
-@@ -1199,6 +1988,7 @@ void fpx_gpu_transform(float rot_deg, float scale){
+@@ -1199,6 +1992,7 @@ void fpx_gpu_transform(float rot_deg, float scale){
    clSetKernelArg(kTransform,0,sizeof(cl_mem),&g_tmp); clSetKernelArg(kTransform,1,sizeof(cl_mem),&g_buf[TRACK1]);
    clSetKernelArg(kTransform,2,sizeof(float),&rot_deg); clSetKernelArg(kTransform,3,sizeof(float),&scale);
    clSetKernelArg(kTransform,4,sizeof(int),&w); clSetKernelArg(kTransform,5,sizeof(int),&h);
@@ -3715,7 +3719,7 @@ index 0705636..a669ffd 100644
    launch(kTransform);
  }
  // P4 CHROMA KEY: zero/soften the OVER buffer's ALPHA where the pixel matches the key colour, IN PLACE
-@@ -1220,11 +2010,14 @@ void fpx_gpu_chroma(float kr, float kg, float kb, float sim, float smooth, float
+@@ -1220,11 +2014,14 @@ void fpx_gpu_chroma(float kr, float kg, float kb, float sim, float smooth, float
  // P31: `blend` (0=Normal..7=Difference) selects the per-channel blend of the over RGB with the base
  // before the alpha-over (k_pip). blend==0 is byte-identical to the pre-P31 plain composite. The new
  // int arg is index 4, so px/py/pw/ph shift to 5/6/7/8.
@@ -3731,7 +3735,7 @@ index 0705636..a669ffd 100644
  }
  // mid = brightness(in); out = contrast(mid); out = saturation(out) in-place (skip if sat==1)
  void fpx_gpu_grade(float bright, float contrast, float sat){
-@@ -1266,8 +2059,8 @@ void fpx_gpu_lgg(float lr,float lg,float lb,float gar,float gag,float gab,float
+@@ -1266,8 +2063,8 @@ void fpx_gpu_lgg(float lr,float lg,float lb,float gar,float gag,float gab,float
  // lgg, BEFORE look. Horizontal pass OUTB->g_tmp, vertical pass g_tmp->OUTB.
  void fpx_gpu_blur(float sigma){
    if(!g_ready || sigma<=0.0f) return; // identity / no-op blur: leave OUTB untouched.
@@ -3742,7 +3746,7 @@ index 0705636..a669ffd 100644
  }
  // P5 CURVE: a 5-point master tone curve, IN PLACE on OUTB. The identity (0,.25,.5,.75,1) is skipped
  // so an un-curved clip is a true no-op. Runs AFTER blur, BEFORE look.
-@@ -1375,15 +2168,15 @@ void fpx_gpu_denoise(float strength){
+@@ -1375,15 +2172,15 @@ void fpx_gpu_denoise(float strength){
  // amt*g_tmp2). The blur ping-pongs g_tmp2->g_tmp->g_tmp2, so the final blurred bright pass lands back
  // in g_tmp2 (what k_glow_combine reads). g_tmp is only borrowed mid-sequence and is not relied on
  // after; OUTB is untouched until the combine. Runs after denoise, before rgb-shift.
@@ -3761,7 +3765,7 @@ index 0705636..a669ffd 100644
    // 3) combine: OUTB = clamp01(OUTB + amt*g_tmp2).
    clSetKernelArg(kGlowCombine,0,sizeof(cl_mem),&g_buf[OUTB]); clSetKernelArg(kGlowCombine,1,sizeof(cl_mem),&g_tmp2); clSetKernelArg(kGlowCombine,2,sizeof(float),&amt);
    launch(kGlowCombine);
-@@ -1504,6 +2297,7 @@ void fpx_gpu_lens(float k){
+@@ -1504,6 +2301,7 @@ void fpx_gpu_lens(float k){
  // P17 CROP (margins to black): all-zero margins skip. PER-PIXEL IN PLACE on OUTB (own pixel
  // only, no g_tmp copy — like threshold/hsl/levels). Runs after lens, before glitch.
  void fpx_gpu_crop_rect_alpha(float left,float top,float right,float bottom,int cut_alpha){
@@ -3769,7 +3773,7 @@ index 0705636..a669ffd 100644
    if(!g_ready || (left<=0.0f && top<=0.0f && right<=0.0f && bottom<=0.0f)) return;
    clSetKernelArg(kCrop,0,sizeof(cl_mem),&g_buf[OUTB]);
    clSetKernelArg(kCrop,1,sizeof(float),&left); clSetKernelArg(kCrop,2,sizeof(float),&top);
-@@ -1548,6 +2342,7 @@ void fpx_gpu_eq2rect(int enable, float yaw_deg, float pitch_deg, float fov_deg){
+@@ -1548,6 +2346,7 @@ void fpx_gpu_eq2rect(int enable, float yaw_deg, float pitch_deg, float fov_deg){
  // feather = soft-edge band width (normalized), inv (1/0) flips inside<->outside. Runs AFTER the P23
  // reframe, BEFORE the look. shape 1 = rectangle (Chebyshev distance), 2 = ellipse (euclidean radius).
  void fpx_gpu_mask_alpha(int shape,float cx,float cy,float rw,float rh,float feather,int inv,int cut_alpha){
@@ -3777,7 +3781,7 @@ index 0705636..a669ffd 100644
    if(!g_ready || shape==0) return;
    clSetKernelArg(kMask,0,sizeof(cl_mem),&g_buf[OUTB]);
    clSetKernelArg(kMask,1,sizeof(int),&shape);
-@@ -1555,6 +2350,7 @@ void fpx_gpu_mask_alpha(int shape,float cx,float cy,float rw,float rh,float feat
+@@ -1555,6 +2354,7 @@ void fpx_gpu_mask_alpha(int shape,float cx,float cy,float rw,float rh,float feat
    clSetKernelArg(kMask,4,sizeof(float),&rw); clSetKernelArg(kMask,5,sizeof(float),&rh);
    clSetKernelArg(kMask,6,sizeof(float),&feather); clSetKernelArg(kMask,7,sizeof(int),&inv);
    clSetKernelArg(kMask,8,sizeof(int),&cut_alpha);
@@ -3785,7 +3789,7 @@ index 0705636..a669ffd 100644
    launch(kMask);
  }
  void fpx_gpu_mask(int shape,float cx,float cy,float rw,float rh,float feather,int inv){
-@@ -1582,7 +2378,7 @@ void fpx_gpu_solarize(float thr){ if(thr<=0.0f) return; clSetKernelArg(kSolarize
+@@ -1582,7 +2382,7 @@ void fpx_gpu_solarize(float thr){ if(thr<=0.0f) return; clSetKernelArg(kSolarize
  // in place. t==0 -> no-op (skip) so the default result is byte-identical to pre-P41. Runs after solarize.
  void fpx_gpu_temp(float t){ if(t==0.0f) return; clSetKernelArg(kTemp,0,sizeof(cl_mem),&g_buf[OUTB]); clSetKernelArg(kTemp,1,sizeof(float),&t); launch(kTemp); }
  // P45 video fade-to-black: multiply OUTB rgb by f. f>=1 is a no-op (caller skips), so a non-faded frame is byte-identical.
@@ -3794,7 +3798,7 @@ index 0705636..a669ffd 100644
  // look: 0=none (final=out), 1=vhs, 2=lut3d -> final=look ; returns 1 if final is LOOK else 0
  int fpx_gpu_look(int kind, float amt, int lut_n){
    if(!g_ready) return 0;
-@@ -1593,15 +2389,49 @@ int fpx_gpu_look(int kind, float amt, int lut_n){
+@@ -1593,15 +2393,49 @@ int fpx_gpu_look(int kind, float amt, int lut_n){
  }
  // download final buffer (0=out,1=look) -> host f32 (blocking)
  void fpx_gpu_download_f32(int final_is_look, float* out){

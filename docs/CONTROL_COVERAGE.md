@@ -1877,3 +1877,15 @@ Oracles updated in the same round to the 12-01 decisions: nested_picture resizes
 the same zscale call; spatial_transitions reads masters at 16 bits and rounds round(v * 255 / 65535) as the
 monitor does; audio_edit_context's actual-EOF tail-budget case uses an echo plus `adelay` (a 6 s echo alone
 is within the 12-01 echo bound).
+
+## Exact zoom sample ties on every OpenCL device (2026-12-15)
+
+OpenCL lets single-precision '/' be up to 2.5 ulp off; the Intel B70 driver is. In the zoom transition
+(k_upper_transition kind 6) an exact tie then moved: overlap-zoom frame 13 (t = 5/9, scale 0.6666667, row 5)
+computes 18 + (5 - 18) / scale + 0.5 = -1.0 exactly in IEEE single precision (out of range, outgoing picture),
+while the B70 landed just above -1 and truncated to row 0 (43 pixels about 131 codes off). The kernel now
+divides through fpx_div: the quotient plus one fma residual step, which returns the exact quotient whenever it is
+representable, as IEEE division does. Linux NVIDIA: transition_controls_media 33/33, upper_transition_protocol
+396 cases, spatial_transitions 34/34 pixel cases. Patch tree 3142db164997ade117a3ced716d486cefc005e3b.
+Not changed: (int)(v + 0.5) truncates toward zero, so positions in (-1, -0.5] still sample row/column 0 in both
+the kernel and the oracle.
